@@ -176,6 +176,7 @@ main.dim > *{opacity:.55}
 .chain .s-block{background:var(--bad-solid);color:#fff}
 .chain .s-unknown{background:transparent;color:var(--muted);border:1px dashed var(--border2);font-weight:500}
 .chain .s-skip{background:transparent;color:var(--muted);opacity:.6;font-weight:500}
+.chain .s-server{background:var(--surface);color:var(--warn);border:1px solid var(--warn)}
 .chain .arr{color:var(--muted);opacity:.6;display:inline-flex}
 .chain .arr svg{width:14px;height:14px}
 .chain .gap{width:1px;height:20px;background:var(--bad-bd);margin:0 8px}
@@ -184,6 +185,7 @@ main.dim > *{opacity:.55}
 .why .k{flex:0 0 auto;font-weight:700;color:var(--bad)}
 .why .unk .k{color:var(--muted);font-weight:600}
 .why .unk{color:var(--muted)}
+.why .srv .k{color:var(--warn)}
 @media (max-width:620px){ .why li{flex-direction:column;gap:1px} }
 .r-more summary{cursor:pointer;font-size:12.5px;color:var(--muted);width:max-content}
 .r-more summary:hover{color:var(--text)}
@@ -559,7 +561,7 @@ var LABEL = {
   SNI_BLOCK:'обрыв на TLS: блок по SNI', FAKE_CERT:'подменённый сертификат (заглушка?)',
   TCP_16_20:'замирает после ~16–20 КБ: TCP 16-20', STALL:'данные перестали идти', ERROR:'ошибка',
   HTTP_DENIED:'сервер отказал в доступе (HTTP 403/451)', HTTP_ERROR:'сервер ответил ошибкой HTTP',
-  HTTP_STUB:'заглушка о блокировке вместо сайта', TLS_SLOW:'сильное замедление: TLS по имени сайта еле проходит'
+  HTTP_STUB:'заглушка о блокировке вместо сайта', TLS_SLOW:'сильное замедление: TLS по имени сайта еле проходит', TLS_ERROR:'сервер не принял TLS-соединение'
 };
 var lbl = function(st){ return LABEL[st] || st; };
 
@@ -651,14 +653,17 @@ var ctls = function(){ return S ? S.targets.filter(function(t){ return t.group !
 var findT = function(id){ return S && S.targets.filter(function(t){ return t.id === id; })[0]; };
 var admin = function(){ return !!(S && S.auth && S.auth.user); };
 
+var polling = null;
 function poll(){
-  return api('api/state').then(function(st){
+  if (polling) return polling;          // запросы не накладываются: старый ответ не перетрёт новый
+  polling = api('api/state').then(function(st){
     S = st; clockSkew = st.now - Date.now(); lastOk = Date.now(); staleSince = null; nextIn = st.next_in;
     render(); handleAlerts();
   }).catch(function(){
     if (!staleSince) staleSince = lastOk || Date.now();
     renderStale();
-  });
+  }).then(function(){ polling = null; });
+  return polling;
 }
 
 /* ---------- вердикт ---------- */
@@ -669,15 +674,16 @@ function verdict(){
   if (!S.running) return {cls:'neutral', ico:'pause', k:'Пауза', t:'Мониторинг остановлен', s:admin() ? 'Данные могут быть неактуальны. Нажмите «Старт», чтобы продолжить.' : 'Данные могут быть неактуальны. Запустить мониторинг может администратор.'};
   if (!n) return {cls:'neutral', ico:'link', k:'Начало работы', t:'Ресурсов пока нет', s:admin() ? 'Добавьте ссылки ниже — проверка начнётся сразу' : 'Войдите как администратор, чтобы добавить адреса'};
   if (u.concat(c).every(isPend)) return {cls:'neutral', ico:'pending', k:'Первая проверка', t:'Проверяется…', s:'Опрашиваем ' + cnt};
-  var ru = c.filter(function(t){ return t.group === 'ru' && !isPend(t); });
-  var fo = c.filter(function(t){ return t.group === 'foreign' && !isPend(t); });
+  var ru = c.filter(function(t){ return t.group === 'ru' && !isPend(t) && !t.excluded; });
+  var fo = c.filter(function(t){ return t.group === 'foreign' && !isPend(t) && !t.excluded; });
   var bad = u.filter(isBad).sort(function(a, b){ return a.since - b.since; });
   var share = function(l){ return l.filter(isGood).length / l.length; };
   var rs = ru.length ? share(ru) : null, fs = fo.length ? share(fo) : null;
   var cnt2 = function(l){ return l.filter(isGood).length + ' из ' + l.length; };
-  if (rs !== null && fs !== null && rs <= 0.25 && fs <= 0.25)
+  var mode = ('mode' in S) ? S.mode : (rs !== null && fs !== null && rs <= 0.25 && fs <= 0.25) ? 'nonet' : (rs !== null && fs !== null && rs >= 0.75 && fs <= 0.25) ? 'whitelist' : null;
+  if (mode === 'nonet')
     return {cls:'solid nonet', ico:'wifioff', k:'Нет интернета', t:'Нет связи даже с российскими сайтами', s:'Проблема сети или провайдера, а не ТСПУ. Отвечают российские: ' + cnt2(ru) + ', зарубежные: ' + cnt2(fo)};
-  if (rs !== null && fs !== null && rs >= 0.75 && fs <= 0.25) {
+  if (mode === 'whitelist') {
     var s = 'Российские сайты работают (' + cnt2(ru) + '), зарубежные нет (' + cnt2(fo) + ').';
     if (bad.length) s += ' Не в белом списке: ' + bad.length + ' ' + pl(bad.length,'ресурс','ресурса','ресурсов') + ' — ' + bad.slice(0,4).map(function(t){ return t.host; }).join(', ') + (bad.length > 4 ? '…' : '');
     return {cls:'solid whitelist', ico:'shield', k:'Режим белых списков', t:'Похоже на режим белых списков', s:s};
@@ -740,11 +746,11 @@ function spark(t){
 }
 
 /* ---------- ресурсы ---------- */
-var LEG = {ok:'не блокируется', block:'блокировка', unknown:'не удалось проверить', skip:'не дошло — проверка остановилась раньше'};
+var LEG = {ok:'не мешает', block:'блокировка', server:'сбой на стороне сайта', unknown:'не удалось проверить', skip:'не дошло — проверка остановилась раньше'};
 function chainHtml(t){
   var L = (t.layers || []).filter(function(x){ return x.code !== 'WL'; }), wl = (t.layers || []).filter(function(x){ return x.code === 'WL'; })[0];
   if (!L.length) return '';
-  var mark = function(st){ return st === 'ok' ? ic('check') : st === 'block' ? ic('x') : '<span class="q">'+(st === 'unknown' ? '?' : '–')+'</span>'; };
+  var mark = function(st){ return st === 'ok' ? ic('check') : st === 'block' ? ic('x') : '<span class="q">'+(st === 'unknown' ? '?' : st === 'server' ? '!' : '–')+'</span>'; };
   var arr = '<li class="arr" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg></li>';
   var steps = L.map(function(x, i){
     var sep = i === 0 ? '' : (x.code === 'QUIC' ? '<li class="gap" aria-hidden="true"></li>' : arr);
@@ -752,11 +758,12 @@ function chainHtml(t){
       '<span class="sr">: '+LEG[x.state]+'</span></li>';
   }).join('');
   if (wl) steps += '<li class="gap" aria-hidden="true"></li><li class="stp s-block" title="'+esc(wl.text)+'">'+ic('shield')+esc(wl.name)+'</li>';
-  var why = (t.layers || []).filter(function(x){ return x.state === 'block' || x.state === 'unknown'; }).map(function(x){
-    var k = x.state === 'block' ? cap(x.bname || x.name) : 'Не проверить ' + (x.name === 'DNS' ? 'DNS' : x.name.toLowerCase());
-    return '<li class="'+(x.state === 'block' ? 'blk' : 'unk')+'"><span class="k">'+esc(k)+'</span><span>'+esc(x.text)+'</span></li>';
+  var ord = {block:0, server:1, unknown:2};
+  var why = (t.layers || []).filter(function(x){ return x.state in ord; }).sort(function(a, b){ return ord[a.state] - ord[b.state]; }).map(function(x){
+    var k = x.state === 'block' ? cap(x.bname || x.name) : x.state === 'server' ? 'Сбой сайта' : 'Не проверить ' + (x.name === 'DNS' ? 'DNS' : x.name.toLowerCase());
+    return '<li class="'+(x.state === 'block' ? 'blk' : x.state === 'server' ? 'srv' : 'unk')+'"><span class="k">'+esc(k)+'</span><span>'+esc(x.text)+'</span></li>';
   }).join('');
-  var skip = L.filter(function(x){ return x.state === 'skip'; }), stop = L.filter(function(x){ return x.state === 'block' && x.code !== 'QUIC'; }).pop();
+  var skip = L.filter(function(x){ return x.state === 'skip'; }), stop = L.filter(function(x){ return (x.state === 'block' || x.state === 'server') && x.code !== 'QUIC'; }).pop();
   if (skip.length) why += '<li class="unk"><span class="k">'+esc(skip.map(function(x){ return x.name; }).join(', '))+'</span><span>не проверить: '+
     (stop ? 'соединение не проходит дальше шага «'+esc(stop.name)+'», до '+(skip.length > 1 ? 'этих шагов' : 'этого шага')+' дело не доходит' : 'проверка до этого шага не дошла')+'</span></li>';
   return '<ol class="chain" aria-label="Проверка по шагам">'+steps+'</ol>' + (why ? '<ul class="why">'+why+'</ul>' : '');
@@ -836,13 +843,14 @@ function renderList(){
 function renderCtl(){
   var c = ctls();
   $('ctlSec').hidden = !S.settings.controls || !c.length;
-  var sig = JSON.stringify(c.map(function(t){ return [t.status, t.ms]; }));
+  var sig = JSON.stringify(c.map(function(t){ return [t.status, t.ms, t.excluded]; }));
   if (sig === sigCtl) return; sigCtl = sig;
   $('ctlGrid').innerHTML = c.map(function(t){
     var g = isGood(t), p = isPend(t), col = p ? 'muted' : g ? 'ok' : 'bad';
     return '<div class="chip'+(!g && !p ? ' bad' : '')+'"><span class="c-'+col+'">'+ic(p ? 'pending' : g ? 'ok' : 'bad')+'</span>' +
       '<div class="chip-t"><div class="chip-n">'+esc(t.name)+'<span class="tag">'+(t.group === 'ru' ? 'RU' : 'INT')+'</span></div>' +
-      '<div class="chip-s c-'+col+'">'+esc(lbl(t.status))+'</div></div>' +
+      '<div class="chip-s c-'+col+'">'+esc(lbl(t.status))+'</div>' +
+      (t.excluded ? '<div class="chip-s muted" title="Его сервер недавно использовали для проверки имени заблокированного сайта: сбой может быть остаточной блокировкой ТСПУ">временно не учитывается</div>' : '') + '</div>' +
       '<span class="chip-ms mono">'+(g && t.ms != null ? t.ms + ' мс' : '')+'</span></div>';
   }).join('');
 }
@@ -1305,7 +1313,14 @@ setInterval(function(){
 
 $('vIco').innerHTML = ic('pending', 2);
 poll();
-setInterval(poll, 3000);
+// Таймер в отдельном потоке: в фоновой вкладке Chrome через 5 минут замедляет обычные таймеры до раза в минуту,
+// и тревога пришла бы с опозданием. Таймеры воркеров так не замедляются.
+(function(){
+  try {
+    var w = new Worker(URL.createObjectURL(new Blob(['setInterval(function(){ postMessage(0); }, 3000);'], {type:'text/javascript'})));
+    w.onmessage = function(){ poll(); };
+  } catch (e) { setInterval(poll, 3000); }
+})();
 })();
 </script>
 </body>

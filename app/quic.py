@@ -197,7 +197,8 @@ def initial_packet(host, dcid=None, scid=None, pn=0, crypto=None, size=1200):
 
 
 def probe(ip, host, port=443, timeout=3.0):
-    """True — сервер ответил по QUIC; False — тишина; исключение — сетевая ошибка (нет UDP и т. п.)."""
+    """True — сервер ответил по QUIC; False — тишина; None — сервер сообщил, что порт закрыт;
+    исключение — сетевая ошибка (нет UDP и т. п.)."""
     pkt = initial_packet(host)
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
@@ -216,8 +217,8 @@ def probe(ip, host, port=443, timeout=3.0):
                 data = s.recv(4096)
             except socket.timeout:
                 continue
-            except ConnectionRefusedError:    # ICMP «порт закрыт» — сервер QUIC не слушает
-                return False
+            except ConnectionRefusedError:    # ICMP «порт закрыт» — ответил сам сервер: HTTP/3 он не слушает,
+                return None                   # это не блокировка (ТСПУ пакеты молча отбрасывает)
             if data and data[0] & 0x80:       # длинный заголовок: Initial / Retry / Version Negotiation
                 return True
     finally:

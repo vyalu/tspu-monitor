@@ -86,6 +86,14 @@ def fake_check(t, timeout, opts=None):
                             dict(code="DATA", state="skip", text="не дошло: проверка остановилась раньше"),
                             dict(code="HTTP", state="skip", text="не дошло: проверка остановилась раньше"),
                             dict(code="QUIC", state="block", text="первый пакет QUIC с именем сайта остаётся без ответа — HTTP/3 режется")])
+    if sc == "server" and host == "1c.example.ru":
+        d = "сервер ответил ошибкой TLS (TLSV1_ALERT_PROTOCOL_VERSION) — сбой или настройка на стороне сервера, а не блокировка"
+        return dict(status="TLS_ERROR", detail=d, ms=None,
+                    layers=[dict(code="DNS", state="ok", text="адрес получен: 203.0.113.40"),
+                            dict(code="IP", state="ok", text="TCP-соединение с 203.0.113.40 устанавливается"),
+                            dict(code="SNI", state="server", text=d),
+                            dict(code="DATA", state="skip", text="не дошло: проверка остановилась раньше"),
+                            dict(code="HTTP", state="skip", text="не дошло: проверка остановилась раньше")])
     if sc == "whitelist" and host in ("push.example-cloud.com", "mail.example.ru"):
         return dict(status="IP_BLOCK", detail="203.0.113.30: таймаут TCP-соединения", ms=None,
                     layers=[dict(code="DNS", state="ok", text="адрес получен: 203.0.113.30"),
@@ -136,6 +144,7 @@ server.check = fake_check
 server.globalping = fake_globalping
 server.traceroute = fake_trace
 server.alt_resolve = lambda host: ["203.0.113.20"]
+server.MIN_CYCLE = 1          # демо: проверки по кнопке без паузы, чтобы скрипт снимков шёл быстро
 server.socket.getaddrinfo = lambda *a, **k: [(2, 1, 6, "", ("203.0.113.20", 443))]
 
 

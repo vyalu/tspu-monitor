@@ -65,6 +65,8 @@ DIAG_GAP = 120         # ручной запуск: не чаще раза в 2 
 DIAG_GAP_ALERT = 600   # по тревоге: не чаще раза в 10 минут на ресурс (если ресурс «мигает»)
 GP_PER_HOUR = 20       # Globalping: не больше 20 замеров в час (≈140 узлов, бесплатный лимит больше)
 
+MIN_CYCLE = 10         # проверки по кнопке — не чаще раза в 10 секунд
+MAX_BODY = 256 * 1024  # предельный размер запроса к API
 MAX_READ = 64 * 1024
 STALL_MIN, STALL_MAX = 10_000, 30_000
 SPARK_HOURS, SPARK_BUCKETS = 6, 36
@@ -102,18 +104,25 @@ LABELS = {
     DENIED: "сервер отказал в доступе (HTTP 403/451)", HTTP_ERR: "сервер ответил ошибкой HTTP",
     STUB: "заглушка о блокировке вместо сайта",
     "TLS_SLOW": "сильное замедление: TLS по имени сайта еле проходит",
+    "TLS_ERROR": "сервер не принял TLS-соединение",
 }
-TLS_SLOW = "TLS_SLOW"
+TLS_SLOW, TLS_ERR = "TLS_SLOW", "TLS_ERROR"
+# Сбои, причина которых — сам сервер, а не блокировка (по наблюдениям ТСПУ режет молча или сбросом,
+# а не отказом соединения, ошибкой TLS или кодом HTTP)
+SERVER_SIDE = {"REFUSED", "TLS_ERROR", "HTTP_DENIED", "HTTP_ERROR"}
 # Предупреждения: сайт открывается, но что-то не так. Тревогу не поднимают.
 WARN_ECH, WARN_QUIC, WARN_SLOW, WARN_CHANGED = "ECH", "QUIC", "SLOW", "CHANGED"
 WARN_NAMES = {WARN_ECH: "сайт публикует ECH", WARN_QUIC: "HTTP/3 (QUIC) не проходит",
               WARN_SLOW: "замедление", WARN_CHANGED: "ответ не похож на обычный"}
 # Уровни блокировки: какие механизмы сейчас действуют на ресурс (может быть несколько сразу)
 L_DNS, L_IP, L_SNI, L_DATA, L_HTTP, L_QUIC, L_WL = "DNS", "IP", "SNI", "DATA", "HTTP", "QUIC", "WL"
-STEP_NAMES = {L_DNS: "DNS", L_IP: "IP-адрес", L_SNI: "Имя (SNI)", L_DATA: "Загрузка",
+STEP_NAMES = {L_DNS: "DNS", L_IP: "IP-адрес", L_SNI: "TLS (SNI)", L_DATA: "Загрузка",
               L_HTTP: "Ответ сайта", L_QUIC: "HTTP/3", L_WL: "Белые списки"}
 LAYER_NAMES = {L_DNS: "DNS", L_IP: "по IP", L_SNI: "по имени (SNI)", L_DATA: "обрыв загрузки",
-               L_HTTP: "заглушка / отказ", L_QUIC: "HTTP/3", L_WL: "белые списки"}
+               L_HTTP: "заглушка", L_QUIC: "HTTP/3", L_WL: "белые списки"}
+RESIDUAL_TTL = 420     # после срабатывания блокировки по имени ТСПУ держит «остаточную» блокировку до 420 с (IMC 2022)
+DOH_SERVERS = [("Cloudflare", "https://1.1.1.1/dns-query"), ("Google", "https://8.8.8.8/dns-query"),
+               ("Яндекс", "https://77.88.8.8/dns-query")]
 LAYER_TTL = 120        # разбор по уровням для одного ресурса — не чаще раза в 2 минуты
 EXTRA_TTL = 1800       # запись HTTPS в DNS (ECH, h3) перечитываем раз в 30 минут
 QUIC_TTL = 600         # QUIC проверяем не чаще раза в 10 минут на адрес
@@ -121,6 +130,10 @@ SPEED_MIN_BYTES = 24 * 1024   # скорость считаем, только е
 # Заглушки провайдеров и РКН: перенаправление на страницу блокировки или её текст в ответе
 STUB_URL_RE = re.compile(r"(?i)(zapret|blocked|blocklist|restrict|eais|rkn\.gov|warning\.rt\.ru|/block\b)")
 STUB_MAX = 48 * 1024   # страницы-заглушки маленькие; большие страницы с этими словами — обычные статьи
+STUB_TINY = 16 * 1024
+STUB_PHRASE_RE = re.compile(r"(доступ|ресурс|сайт|страниц)[^.<>]{0,80}(ограничен|заблокирован|закрыт)")
+STUB_TITLE_RE = re.compile(r"(?i)(ограничен|заблокирован|блокировк|запрещ|access\s+(denied|restricted)|\bblocked\b)")
+RKN_MARKERS = ("rkn.gov.ru", "роскомнадзор", "149-фз", "единый реестр", "реестр запрещ")
 MAX_REDIRECTS = 5
 BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
@@ -148,10 +161,16 @@ def parse_url(s):
         return None
     if not u.hostname or u.scheme not in ("http", "https", "tcp"):
         return None
+    try:
+        ascii_host = u.hostname.rstrip(".").encode("idna").decode("ascii")
+    except UnicodeError:
+        return None
+    if not re.fullmatch(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*", ascii_host.lower()) or len(ascii_host) > 253:
+        return None                     # мусор, кавычки, пробелы и IPv6 не принимаем
     if u.scheme == "tcp":
         port = port or 443
         return dict(url=f"tcp://{u.hostname.lower()}:{port}", scheme="tcp", host=u.hostname.lower(), port=port, path="/")
-    path = (u.path or "/") + (("?" + u.query) if u.query else "")
+    path = urllib.parse.quote((u.path or "/") + (("?" + u.query) if u.query else ""), safe="/?&=%:@!$'()*+,;~-._")
     url = urllib.parse.urlunsplit((u.scheme, u.netloc.lower(), u.path or "/", u.query, ""))
     return dict(url=url, scheme=u.scheme, host=u.hostname.lower(),
                 port=port or (443 if u.scheme == "https" else 80), path=path)
@@ -165,24 +184,31 @@ def is_private(ip):
         return False
 
 
-def dns_records(host, qtype=1, server=None, timeout=3):
-    """Простой DNS-запрос напрямую к указанному серверу (UDP/53) → [(тип, rdata)]. [] — имени нет."""
-    server = server or ALT_DNS
-    qid = random.randint(0, 0xFFFF)
+def _dns_build(host, qtype, qid):
     q = struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0)
     for part in host.encode("idna").split(b"."):
         if part:
             q += bytes([len(part)]) + part
-    q += b"\x00" + struct.pack(">HH", qtype, 1)
+    return q + b"\x00" + struct.pack(">HH", qtype, 1)
+
+
+def dns_records(host, qtype=1, server=None, timeout=3):
+    """Простой DNS-запрос напрямую к указанному серверу (UDP/53) → [(тип, rdata)]. [] — имени нет."""
+    server = server or ALT_DNS
+    qid = random.randint(0, 0xFFFF)
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.settimeout(timeout)
     try:
-        s.sendto(q, (server, 53))
+        s.sendto(_dns_build(host, qtype, qid), (server, 53))
         data, _ = s.recvfrom(4096)
     finally:
         s.close()
+    return _dns_parse(data, qid)
+
+
+def _dns_parse(data, qid=None):
     rid, flags, qd, an, _ns, _ar = struct.unpack(">HHHHHH", data[:12])
-    if rid != qid:
+    if qid is not None and rid != qid:
         raise OSError("неверный ответ DNS")
     rcode = flags & 0xF
     if rcode == 3:
@@ -215,6 +241,21 @@ def dns_records(host, qtype=1, server=None, timeout=3):
 def dns_query(host, server=None, timeout=3):
     """Адреса IPv4 (запись A) от указанного DNS. [] — имени нет."""
     return [socket.inet_ntoa(r) for typ, r in dns_records(host, 1, server, timeout) if typ == 1 and len(r) == 4]
+
+
+def doh_resolve(host, timeout=4):
+    """Адреса через DNS-over-HTTPS — его провайдер не может незаметно подменить, в отличие от UDP/53.
+    → (имя сервиса, [адреса]) или (None, None), если ни один сервис недоступен."""
+    q = base64.urlsafe_b64encode(_dns_build(host, 1, 0)).rstrip(b"=").decode()
+    for name, url in DOH_SERVERS:
+        try:
+            req = urllib.request.Request(f"{url}?dns={q}", headers={"Accept": "application/dns-message"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                data = r.read(65536)
+            return name, [socket.inet_ntoa(x) for typ, x in _dns_parse(data) if typ == 1 and len(x) == 4]
+        except Exception:
+            continue
+    return None, None
 
 
 def system_dns():
@@ -300,9 +341,24 @@ def probe(t, ip, timeout, t0=None):
             sock = ctx.wrap_socket(sock, server_hostname=None if by_ip else t["host"])
         except ssl.SSLCertVerificationError as e:
             sock.close()
-            res.update(status=CERT, detail=str(e)[:160])
+            code, msg = getattr(e, "verify_code", None), getattr(e, "verify_message", "") or str(e)
+            if code in (9, 10):          # сертификат ещё не действует / просрочен — это сам сайт
+                res.update(status=TLS_ERR, detail=f"сертификат сайта просрочен или ещё не действует ({msg[:80]}) — ошибка на стороне сайта")
+            elif is_private(ip):          # внутренний адрес: свой УЦ или самоподписанный сертификат
+                res.update(status=TLS_ERR, detail=f"сертификат не прошёл проверку ({msg[:80]}) — для внутреннего адреса "
+                                                  "это обычно свой УЦ или самоподписанный сертификат")
+            else:
+                res.update(status=CERT, detail=f"сертификат не от этого сайта ({msg[:80]}) — соединение перехвачено?")
             return res
-        except (socket.timeout, ConnectionResetError, ssl.SSLError, OSError) as e:
+        except ssl.SSLError as e:
+            sock.close()
+            if tls_server_answered(e):
+                res.update(status=TLS_ERR, detail=f"сервер ответил ошибкой TLS ({tls_reason(e)}) — сбой или настройка "
+                                                  "на стороне сервера, а не блокировка")
+            else:
+                res.update(status=SNI, detail=f"{type(e).__name__}: {str(e)[:110]}")
+            return res
+        except (socket.timeout, ConnectionResetError, OSError) as e:
             sock.close()
             res.update(status=SNI, detail=f"{type(e).__name__}: {str(e)[:110]}")
             return res
@@ -366,8 +422,26 @@ def probe(t, ip, timeout, t0=None):
     elif got >= STALL_MIN:
         res.update(status=OK)
     else:
-        res.update(status=SMALL, detail=f"ответ всего {max(1, got // 1024)} КБ — TCP 16-20 по нему не проверить, укажите адрес большого файла")
+        res.update(status=SMALL, detail=f"ответ {max(1, got // 1024)} КБ — обрыв после 16–20 КБ на нём не проявится; "
+                                        "для такой проверки укажите адрес файла побольше")
     return res
+
+
+_TLS_SERVER_REASONS = ("WRONG_VERSION_NUMBER", "UNSUPPORTED_PROTOCOL", "NO_PROTOCOLS_AVAILABLE",
+                       "UNRECOGNIZED_NAME", "NO_SHARED_CIPHER", "PACKET_LENGTH_TOO_LONG", "HTTP_REQUEST")
+
+
+def tls_reason(e):
+    return getattr(e, "reason", None) or str(e)[:80]
+
+
+def tls_server_answered(e):
+    """Ошибка TLS пришла от самого сервера (alert, неверный протокол), а не обрыв посередине.
+    ТСПУ рвёт сбросом (RST) или молчанием — это не сюда."""
+    if isinstance(e, ssl.SSLEOFError):
+        return False
+    r = str(tls_reason(e)).upper()
+    return "ALERT" in r or any(x in r for x in _TLS_SERVER_REASONS)
 
 
 def stub_reason(t, res, low, got):
@@ -382,11 +456,19 @@ def stub_reason(t, res, low, got):
         if not same and STUB_URL_RE.search(loc):
             return f"перенаправление на страницу блокировки: {loc[:120]}"
     if got <= STUB_MAX and low:
-        rkn = "rkn.gov.ru" in low or "роскомнадзор" in low or "149-фз" in low or "единый реестр" in low
-        limited = any(w in low for w in ("ограничен", "заблокирован", "блокировк", "запрещ"))
-        if rkn and limited:
-            title = f": «{res['title']}»" if res.get("title") else ""
-            return f"в ответе текст о блокировке по решению РКН{title}"
+        # Признаков ищем несколько сразу: «Роскомнадзор» и «запрещено» бывают и в подвале обычных
+        # российских сайтов (регистрация СМИ), поэтому одних слов мало.
+        rkn = any(m in low for m in RKN_MARKERS)
+        title = res.get("title") or ""
+        why = None
+        if "eais.rkn.gov.ru" in low or "blocklist.rkn.gov.ru" in low:
+            why = "в ответе ссылка на реестр запрещённых сайтов"
+        elif rkn and title and STUB_TITLE_RE.search(title):
+            why = "заголовок и текст страницы — о блокировке"
+        elif rkn and got <= STUB_TINY and STUB_PHRASE_RE.search(low):
+            why = "маленькая страница с текстом о блокировке по решению РКН"
+        if why:
+            return why + (f": «{title}»" if title else "")
     return None
 
 
@@ -531,55 +613,103 @@ def tls_slow_test(ip, port, host):
     return None
 
 
+NEUTRAL_TAINT, _taint_lock = {}, threading.Lock()   # адрес постороннего сервера → когда ему отправили имя сайта
+
+
+def taint(ip):
+    with _taint_lock:
+        NEUTRAL_TAINT[ip] = time.time()
+
+
+def tainted(ip):
+    """Этому серверу недавно отправляли заблокированное имя — его сбой может быть остаточной блокировкой."""
+    with _taint_lock:
+        return bool(ip) and time.time() - NEUTRAL_TAINT.get(ip, 0) < RESIDUAL_TTL
+
+
 def neutral_fallback():
-    """Запасные посторонние серверы для проверки SNI — адреса контрольных сайтов, сначала зарубежные."""
+    """Запасные посторонние серверы для проверки имени — адреса контрольных сайтов: [(адрес, группа)]."""
     def run():
-        ips = []
-        for _cid, _g, _n, url in sorted(CONTROLS, key=lambda c: c[1] != "foreign"):
+        out = []
+        for _cid, g, _n, url in sorted(CONTROLS, key=lambda c: c[1] != "foreign"):
             try:
-                ips.append(socket.getaddrinfo(urllib.parse.urlsplit(url).hostname, 443,
-                                              socket.AF_INET, socket.SOCK_STREAM)[0][4][0])
+                out.append((socket.getaddrinfo(urllib.parse.urlsplit(url).hostname, 443,
+                                               socket.AF_INET, socket.SOCK_STREAM)[0][4][0], g))
             except (OSError, UnicodeError):
                 pass
-        return ips
+        return out
     return _cached(("neutral",), 1800, run)
 
 
-def sni_test(host, neutral, timeout):
-    """Режут ли имя сайта само по себе: отправляем его в TLS на заведомо доступный посторонний сервер.
-    Сравниваем с тем же сервером и случайным безобидным именем — так поведение сервера не путается с блокировкой.
-    Возвращает (состояние, пояснение): ok / block / unknown."""
-    dummy = f"check-{secrets.token_hex(4)}.example.com"
+def _dummy_name():
+    return f"check-{secrets.token_hex(4)}.example.com"
+
+
+def sni_same_server(real, port, host, tried_real):
+    """Контрольный опыт из исследования ТСПУ: тот же сервер, но безобидное имя.
+    tried_real — уже известно, что с настоящим именем TLS не проходит (основная проверка).
+    → ("block"/"ok", пояснение) или None, если так не выяснить (сервер не отвечает и на безобидное имя)."""
+    base = tls_try(real, port, _dummy_name(), 5)
+    if base != "ok":
+        return None
+    if tried_real:
+        return ("block", "с безобидным именем этот же сервер отвечает, а с именем сайта соединение рвётся — "
+                         "режут именно по имени")
+    got = tls_try(real, port, host, 5)
+    if got == "ok":
+        return ("ok", "TLS с именем сайта к его настоящему адресу проходит")
+    return ("block", "с безобидным именем этот же сервер отвечает, а с именем сайта соединение рвётся — режут именно по имени")
+
+
+def sni_neutral(host, cands):
+    """Имя сайта — на посторонний доступный сервер (нужно, когда до самого сайта не достучаться).
+    Сначала безобидное имя (сервер жив?), потом имя сайта. Отправка заблокированного имени может включить
+    остаточную блокировку этого сервера, поэтому: один сервер за раз, сбой «испорченного» сервера не повод
+    перебирать дальше, а контрольный сайт с таким адресом временно не участвует в голосовании."""
     tried = 0
-    for ip in neutral:
-        if tried >= 4:
+    for ip, group in cands:
+        if tried >= 3:
             break
         tried += 1
-        base = tls_try(ip, 443, dummy, timeout)
+        base = tls_try(ip, 443, _dummy_name(), 5)
         if base not in ("ok", "eof"):
-            continue          # посторонний сервер сейчас сам недоступен — берём следующий
-        got = tls_try(ip, 443, host, timeout)
+            if tainted(ip):
+                break                     # скорее остаточная блокировка от прошлой проверки — подождём
+            continue                      # сервер просто недоступен — следующий
+        taint(ip)
+        got = tls_try(ip, 443, host, 5)
         if got == base or got == "ok":
-            return "ok", "с именем этого сайта соединение с посторонним сервером проходит — имя не в списке ТСПУ"
+            if group != "foreign":        # ТСПУ фильтрует имена на пути за рубеж; российский сервер не показатель
+                return ("unknown", "сверить не с кем: зарубежные серверы сейчас недоступны, а на российском имя "
+                                   "сайта может и не фильтроваться")
+            return ("ok", "с именем этого сайта соединение с посторонним зарубежным сервером проходит — имя не в списке ТСПУ")
         how = {"reset": "сбрасывается", "timeout": "замирает", "eof": "обрывается",
                "tcp": "не устанавливается"}.get(got, got)
-        return "block", f"имя сайта в списке ТСПУ: с ним соединение {how} даже с посторонним сервером ({ip})"
-    return "unknown", "не с чем сравнить: посторонние серверы сейчас недоступны"
+        return ("block", f"имя сайта в списке ТСПУ: с ним соединение {how} даже с посторонним сервером ({ip})")
+    return ("unknown", "не с чем сравнить: посторонние серверы сейчас недоступны")
 
 
 # Шаги проверки в порядке, как их проходит браузер. HTTP/3 — отдельный путь, белые списки — общий режим.
 STEP_ORDER = [L_DNS, L_IP, L_SNI, L_DATA, L_HTTP]
-MAIN_STEP = {DNS: L_DNS, DNS_SPOOF: L_DNS, IP: L_IP, REFUSED: L_IP, SNI: L_SNI, CERT: L_HTTP,
-             S1620: L_DATA, STALL: L_DATA, STUB: L_HTTP, TLS_SLOW: L_SNI, DENIED: L_HTTP, HTTP_ERR: L_HTTP}
+MAIN_STEP = {DNS: L_DNS, DNS_SPOOF: L_DNS, IP: L_IP, REFUSED: L_IP, SNI: L_SNI, TLS_SLOW: L_SNI, CERT: L_SNI,
+             TLS_ERR: L_SNI, S1620: L_DATA, STALL: L_DATA, STUB: L_HTTP, DENIED: L_HTTP, HTTP_ERR: L_HTTP}
+SERVER_TEXT = {
+    REFUSED: "сервер отклоняет соединение — порт закрыт или служба не запущена; это ответ самого сервера, а не блокировка",
+    DENIED: "сайт сам отказывает в доступе (HTTP 403/451) — геоблокировка российских IP или защита от ботов, не ТСПУ",
+    HTTP_ERR: "сайт отвечает ошибкой — проблема на стороне сайта",
+}
 
 
 def layers(at, res, opts, timeout):
-    """Разбор по шагам: какие блокировки сейчас действуют на ресурс. Основная проверка
-    останавливается на первом сбое; здесь DNS, IP, имя сайта и HTTP/3 проверяются каждый отдельно.
-    Результат — шаги в постоянном порядке, у каждого состояние ok / block / unknown / skip."""
+    """Разбор по шагам: что сейчас мешает ресурсу. Основная проверка останавливается на первом сбое;
+    здесь DNS, IP, имя сайта и HTTP/3 проверяются каждый отдельно.
+    Шаги — в постоянном порядке, у каждого состояние:
+    ok — не мешает, block — блокировка, server — сбой на стороне сайта, unknown — не выяснить, skip — не дошло."""
     st, host, port, scheme = res["status"], at["host"], at["port"], at["scheme"]
     timeout = min(timeout, 5)
     by_ip = scheme == "tcp" or bool(IP_RE.match(host))
+    main = MAIN_STEP.get(st)
+    past_tls = main in (L_DATA, L_HTTP)          # TLS с настоящим именем уже прошёл
     L = {}
     real = host if by_ip else None
     if not by_ip:
@@ -596,6 +726,18 @@ def layers(at, res, opts, timeout):
         else:
             L[L_DNS] = ("ok", f"адрес получен: {sys_ip}" if sys_ip else "адрес получен")
         real = (alt[0] if alt else None) if st in (DNS, DNS_SPOOF) else (sys_ip or (alt[0] if alt else None))
+        # Провайдер может перехватывать все запросы на порт 53 — тогда и «другой» DNS отвечает его голосом.
+        # Сверяемся через DNS-over-HTTPS, если сайт по полученному адресу не работает.
+        if (main in (L_IP, L_SNI) and st not in SERVER_SIDE) or st in (STUB, CERT):
+            if sys_ip and not is_private(sys_ip):
+                name, doh = _cached(("doh", host), 300, lambda: doh_resolve(host))
+                if doh and sys_ip not in doh:
+                    r2 = probe(at, doh[0], timeout)
+                    if r2["status"] in GOOD:
+                        same = alt and sys_ip in alt
+                        L[L_DNS] = ("block", f"ваш DNS даёт {sys_ip} — не работает; DNS-over-HTTPS ({name}) даёт {doh[0]} — "
+                                             "работает" + (". Даже ответ " + ALT_DNS_NAME + " такой же, как у вашего: похоже, "
+                                                           "провайдер перехватывает DNS-запросы" if same else ""))
     quic_state = None
     if real:
         with ThreadPoolExecutor(max_workers=3) as ex:
@@ -604,15 +746,12 @@ def layers(at, res, opts, timeout):
                     socket.create_connection((real, port), timeout=timeout).close()
                     return "ok", f"TCP-соединение с {real} устанавливается"
                 except ConnectionRefusedError:
-                    return "block", f"{real}: соединение отклонено"
+                    return "server", SERVER_TEXT[REFUSED]
                 except OSError:
                     return "block", f"{real}: TCP-соединение не устанавливается — адрес недоступен из этой сети"
             j_ip = ex.submit(ip_job)
-            j_sni = j_q = None
+            j_q = None
             if scheme == "https" and not by_ip and not is_private(real):
-                cand = [x for x in opts.get("neutral", []) if x != real]
-                cand += [x for x in neutral_fallback() if x != real and x not in cand]
-                j_sni = ex.submit(sni_test, host, cand, timeout)
                 info = _cached(("https", host), EXTRA_TTL, lambda: dns_https(host))
                 if opts.get("quic", True) and (host in H3_SEEN or "h3" in info["alpn"]):
                     def q_job():
@@ -624,25 +763,41 @@ def layers(at, res, opts, timeout):
                         return _cached(("quic", host, real, port), QUIC_TTL, run)
                     j_q = ex.submit(q_job)
             L[L_IP] = j_ip.result()
-            if j_sni:
-                L[L_SNI] = j_sni.result()
+            if scheme == "https" and not by_ip and not is_private(real) and not past_tls and st not in SERVER_SIDE and st != CERT:
+                # 1) тот же сервер с безобидным именем; 2) если не выяснили — посторонний сервер
+                same = None
+                if L[L_IP][0] == "ok":
+                    same = sni_same_server(real, port, host, tried_real=(main == L_SNI))
+                if same:
+                    L[L_SNI] = same
+                else:
+                    cands = [(ip, g) for ip, g in opts.get("neutral", []) if ip != real]
+                    cands += [x for x in neutral_fallback() if x[0] != real and x not in cands]
+                    cands.sort(key=lambda x: x[1] != "foreign")
+                    L[L_SNI] = sni_neutral(host, cands)
             if j_q:
                 ok = j_q.result()
-                quic_state = ("unknown", "UDP недоступен для проверки") if ok is None else \
+                quic_state = ("unknown", "UDP недоступен или сервер не слушает HTTP/3") if ok is None else \
                     ("ok", "QUIC проходит") if ok else \
                     ("block", "первый пакет QUIC с именем сайта остаётся без ответа — HTTP/3 режется")
     else:
         L[L_IP] = ("unknown", "адрес сайта неизвестен — проверить нечем")
 
-    # Сверка с основной проверкой: шаг, на котором она сломалась, — точно блок (или сбой)
-    main = MAIN_STEP.get(st)
+    # Замедление или блок: TLS оборвался по таймауту — даём рукопожатию до 20 секунд
     slow = None
-    if main == L_SNI and real and not by_ip and "timed out" in (res.get("detail") or "").lower():
+    if main == L_SNI and st == SNI and real and not by_ip and "timed out" in (res.get("detail") or "").lower():
         slow = _cached(("slowtls", host, real, port), LAYER_TTL, lambda: tls_slow_test(real, port, host))
-    if slow is not None:
+
+    # Сверка с основной проверкой: шаг, на котором она остановилась, — блокировка или сбой сервера
+    if st in SERVER_SIDE:
+        L[main] = ("server", SERVER_TEXT.get(st) or res.get("detail") or LABELS[st])
+    elif slow is not None:
         sec = str(slow).replace(".", ",")
         L[L_SNI] = ("block", f"не блокируется полностью, а сильно замедляется: TLS-рукопожатие прошло только за {sec} с "
                              "(обычно меньше секунды) — так ТСПУ замедляет сайты по имени", "замедление по имени (SNI)")
+    elif st == CERT:
+        L[L_SNI] = ("block", "вместо сертификата сайта пришёл чужой — соединение перехвачено (заглушка провайдера?)",
+                    "подмена сертификата")
     elif main == L_SNI:
         cur = L.get(L_SNI)
         if by_ip:
@@ -652,18 +807,26 @@ def layers(at, res, opts, timeout):
                                  "блок по адресу и порту или сбой на сервере")
         elif not cur or cur[0] == "unknown":
             L[L_SNI] = ("block", "соединение с сервером есть, а TLS с именем сайта не проходит — почти наверняка "
-                                 "блок по имени (SNI); сверить на постороннем сервере не удалось")
+                                 "блок по имени (SNI); " + (cur[1] if cur else "сверить не удалось"))
     elif main and (main not in L or L[main][0] != "block") and not (main == L_DNS and L[L_DNS][0] == "unknown"):
         L[main] = ("block", LABELS[st])
-    # шаги после места сбоя, которые отдельно не проверить, — «не дошло»
+
+    # Шаги, которые отдельно не проверялись
     if scheme == "https" and L_SNI not in L:
-        L[L_SNI] = ("unknown", "внутренний адрес — посторонний сервер для сверки не используется") if real and is_private(real) \
-            else ("skip", "не дошло: проверка остановилась раньше")
-    reached = STEP_ORDER.index(main) if main in STEP_ORDER else len(STEP_ORDER)
+        if past_tls:
+            L[L_SNI] = ("ok", "TLS с именем сайта проходит")
+        elif real and is_private(real):
+            L[L_SNI] = ("unknown", "внутренний адрес — посторонний сервер для сверки не используется")
+        else:
+            L[L_SNI] = ("skip", "не дошло: проверка остановилась раньше")
     for code in (L_DATA, L_HTTP):
         if code not in L:
-            L[code] = ("ok", "данные приходят") if STEP_ORDER.index(code) < reached else \
-                ("skip", "не дошло: проверка остановилась раньше")
+            if main not in STEP_ORDER:
+                L[code] = ("unknown", "проверка прервалась ошибкой")
+            elif STEP_ORDER.index(code) < STEP_ORDER.index(main):
+                L[code] = ("ok", "данные приходят")
+            else:
+                L[code] = ("skip", "не дошло: проверка остановилась раньше")
     out = []
     for code in STEP_ORDER:
         if code in L and not (code == L_SNI and scheme != "https") and not (code == L_DNS and by_ip):
@@ -675,19 +838,47 @@ def layers(at, res, opts, timeout):
     return out
 
 
+_layer_pool = ThreadPoolExecutor(max_workers=4)
+_layer_inflight = set()
+
+
+def layers_async(key, fn):
+    """Разбор по шагам занимает до ~30 секунд — делаем его в фоне, чтобы не задерживать цикл проверок.
+    Возвращает готовый результат из кэша или None (запущен, будет к следующей проверке)."""
+    with _extra_lock:
+        hit = _extra_cache.get(key)
+        if hit and time.time() - hit[0] < LAYER_TTL:
+            return hit[1]
+        if key in _layer_inflight:
+            return None
+        _layer_inflight.add(key)
+
+    def run():
+        val = None
+        try:
+            val = fn()
+        except Exception as e:
+            log("разбор по шагам", key[1], e)
+        with _extra_lock:
+            _layer_inflight.discard(key)
+            if val is not None:
+                _extra_cache[key] = (time.time(), val)
+    _layer_pool.submit(run)
+    return None
+
+
 def check_full(t, timeout, opts):
-    """Проверка + при сбое ресурса пользователя — разбор по уровням (с кэшем на 2 минуты)."""
+    """Проверка + при сбое ресурса пользователя — разбор по шагам (в фоне, с кэшем на 2 минуты)."""
     res = check(t, timeout, opts)
     if t.get("group") == "user" and res["status"] not in GOOD and "layers" not in res:
         at = res.get("at") or t
-        try:
-            res["layers"] = _cached(("layers", at["url"], res["status"]), LAYER_TTL,
-                                    lambda: layers(at, res, opts, timeout))
-            slow = [x for x in res["layers"] if x.get("bname", "").startswith("замедление")]
-            if slow:
+        snap = dict(res)
+        lay = layers_async(("layers", at["url"], res["status"]), lambda: layers(at, snap, opts, timeout))
+        if lay is not None:
+            res["layers"] = lay
+            slow = [x for x in lay if x.get("bname", "").startswith("замедление")]
+            if slow and res["status"] == SNI:
                 res.update(status=TLS_SLOW, detail=slow[0]["text"])
-        except Exception as e:
-            log("разбор по уровням", at["host"], e)
     res.pop("at", None)
     return res
 
@@ -806,22 +997,40 @@ def globalping(host, port, scheme):
                 fo_ok=sum(p["ok"] for p in fo), fo_total=len(fo))
 
 
-def diag_summary(gp, tr_tcp, tr_icmp, mode=None):
+def _n(k, one, few, many):
+    k10, k100 = k % 10, k % 100
+    return one if k10 == 1 and k100 != 11 else few if 2 <= k10 <= 4 and not 12 <= k100 <= 14 else many
+
+
+def diag_summary(gp, tr_tcp, tr_icmp, mode=None, status=None):
+    """Короткий вывод диагностики: сначала где проблема и что делать, потом подробности."""
     parts = []
+    office = False      # из других сетей открывается — значит, дело в канале офиса
     if gp and gp.get("ok") and (gp["ru_total"] or gp["fo_total"]):
-        ru, fo = (gp["ru_ok"], gp["ru_total"]), (gp["fo_ok"], gp["fo_total"])
-        tot_ok, tot = ru[0] + fo[0], ru[1] + fo[1]
-        if tot_ok == 0:
-            v = "не открывается ни из одной точки — похоже, проблема на стороне сервера"
-        elif ru[1] and ru[0] == ru[1]:
-            v = "с других российских узлов открывается — ограничение на пути из офиса (ваш провайдер / ТСПУ)"
-        elif ru[1] and ru[0] == 0:
-            v = "ни с одного российского узла не открывается, из-за рубежа открывается — блокировка на уровне страны или сервер не пускает российские IP"
-        elif ru[1]:
-            v = "с части российских узлов не открывается — ограничение не везде"
+        ru_ok, ru_n, fo_ok, fo_n = gp["ru_ok"], gp["ru_total"], gp["fo_ok"], gp["fo_total"]
+        counts = ", ".join(x for x in (f"Россия {ru_ok} из {ru_n}" if ru_n else "",
+                                       f"за рубежом {fo_ok} из {fo_n}" if fo_n else "") if x)
+        if ru_ok + fo_ok == 0:
+            head, rest = "не открывается ни из одной точки", "похоже, проблема на стороне самого сервера, а не у вас"
+        elif ru_n and ru_ok == 0:
+            head = "ни с одного российского узла не открывается, из-за рубежа открывается"
+            rest = "блокировка по всей России или сервер не пускает российские IP; смена провайдера не поможет"
+        elif ru_n and ru_ok * 2 > ru_n:
+            office = True
+            head = "из других сетей открывается"
+            rest = ("сбой только на пути из офиса, у вашего провайдера (его фильтр или маршрут). "
+                    "Поможет резервный канал или другой провайдер, можно написать провайдеру в поддержку")
+            bad = ru_n - ru_ok
+            if bad:
+                rest += (f". {bad} российский узел тоже не открыл — у части провайдеров так же" if bad == 1 else
+                         f". {bad} {_n(bad, 'российский узел', 'российских узла', 'российских узлов')} тоже не открыли — "
+                         "у части провайдеров так же")
+        elif ru_n:
+            head = "у многих российских провайдеров тоже не открывается"
+            rest = "ограничение широкое, не только у вашего провайдера; смена провайдера может не помочь"
         else:
-            v = "российских точек для проверки не нашлось"
-        parts.append(f"{v} (Россия {ru[0]}/{ru[1]}, за рубежом {fo[0]}/{fo[1]})")
+            head, rest = "из-за рубежа открывается", "российских узлов для сравнения не нашлось"
+        parts.append(f"{head} ({counts}) — {rest}")
     elif gp and not gp.get("ok"):
         if mode in ("whitelist", "nonet") and "недоступен" in gp.get("error", ""):
             parts.append("проверка из других сетей невозможна: в режиме " +
@@ -831,14 +1040,30 @@ def diag_summary(gp, tr_tcp, tr_icmp, mode=None):
             parts.append(gp.get("error", "проверка из других сетей не удалась"))
     if tr_tcp and tr_tcp.get("ok"):
         if tr_tcp["reached"]:
-            parts.append("TCP-трассировка дошла до сервера")
+            if status in (SNI, TLS_SLOW, S1620, STALL, STUB, CERT):
+                parts.append("TCP-трассировка дошла до сервера: маршрут в порядке, соединение режет фильтр по пути")
+            elif status in (IP, REFUSED):
+                parts.append("TCP-трассировка дошла до сервера: сейчас маршрут есть, сбой мог быть временным")
+            else:
+                parts.append("TCP-трассировка дошла до сервера")
         elif tr_tcp.get("last"):
-            parts.append(f"TCP-трассировка обрывается после узла {tr_tcp['last']['n']} ({tr_tcp['last']['ip']})")
+            parts.append(f"TCP-трассировка обрывается после узла {tr_tcp['last']['n']} ({tr_tcp['last']['ip']})"
+                         + (" — скорее всего, это сеть вашего провайдера" if office else ""))
         else:
             parts.append("TCP-трассировка: ни один узел не ответил")
         if tr_icmp and tr_icmp.get("ok") and tr_icmp["reached"] and not tr_tcp["reached"]:
             parts.append("ICMP при этом доходит — режется именно TCP")
     return "; ".join(parts) or "нет данных"
+
+
+def title_match(a, b):
+    """Как у OONI: заголовки совпадают, если есть общее слово длиннее 4 букв (или они равны).
+    Так «Новости — 30 ноября» и «Новости — 1 декабря» считаются одной страницей."""
+    if (a or "") == (b or ""):
+        return True
+    wa = {w for w in re.findall(r"\w+", (a or "").lower()) if len(w) > 4}
+    wb = {w for w in re.findall(r"\w+", (b or "").lower()) if len(w) > 4}
+    return bool(wa & wb)
 
 
 # ---------------------------------------------------------------- состояние
@@ -874,6 +1099,7 @@ class Monitor:
         self.checked_at = None
         self.next_at = None
         self.mode = None   # whitelist / nonet / None
+        self.cycle_start = 0
         self._need_save = False
         self.auth = None
         self._load()
@@ -1006,12 +1232,13 @@ class Monitor:
                 self.wake.wait(1)
                 self.wake.clear()
                 continue
+            self.cycle_start = time.time()
             with self.lock:
                 snap = [dict(t) for t in self.active()]
                 timeout = self.settings["timeout"]
                 # посторонние серверы для проверки SNI — рабочие контрольные, сначала зарубежные
-                neutral = [t["ip"] for g in ("foreign", "ru") for t in self.ctl
-                           if t["group"] == g and t["status"] in GOOD and t.get("ip")][:4]
+                neutral = [(t["ip"], g) for g in ("foreign", "ru") for t in self.ctl
+                           if t["group"] == g and t["status"] in GOOD and t.get("ip")][:6]
                 opts = dict(quic=self.settings["quic"], ech=self.settings["ech"], neutral=neutral)
             try:
                 results = list(pool.map(lambda t: (t["id"], check_full(t, timeout, opts)), snap))
@@ -1028,6 +1255,9 @@ class Monitor:
             self.next_at = time.time() + interval
             self.wake.wait(interval)
             self.wake.clear()
+            # кнопка «Проверить сейчас» будит цикл, но не чаще раза в MIN_CYCLE секунд (её может нажать любой зритель)
+            time.sleep(max(0.0, self.cycle_start + min(MIN_CYCLE, interval) - time.time()))
+            self.wake.clear()
 
     def apply(self, results):
         t_now = now_ms()
@@ -1043,9 +1273,17 @@ class Monitor:
                 if t["status"] == PENDING or good != was_good:
                     t["since"] = t_now
                 prev_blocks = [x.get("bname") or x["code"] for x in t["layers"] if x["state"] == "block"]
+                prev_status = t["status"]
+                if good:
+                    lay = []
+                elif r.get("layers") is not None:
+                    lay = r["layers"]
+                else:                        # разбор ещё считается: прежний показываем, только если сбой того же типа
+                    lay = t["layers"] if r["status"] == prev_status else []
                 t.update(status=r["status"], detail=r["detail"], ms=r["ms"], ip=r.get("ip"),
-                         h3=r.get("h3"), kbps=r.get("kbps") if good else None,
-                         layers=[] if good else (r.get("layers") or t["layers"]))
+                         h3=r.get("h3"), kbps=r.get("kbps") if good else None, layers=lay)
+                if not good and t["incident"] and r["status"] != prev_status:
+                    self._db("UPDATE incidents SET status=?, detail=? WHERE id=?", (r["status"], r["detail"], t["incident"]))
                 blocks = [x.get("bname") or x["code"] for x in t["layers"] if x["state"] == "block"]
                 if t["group"] == "user" and t["alerted"] and not good and blocks and blocks != prev_blocks:
                     self.event("bad", t["host"], "блокировки сейчас: " + ", ".join(LAYER_NAMES.get(c, c) for c in blocks), t_now)
@@ -1120,10 +1358,10 @@ class Monitor:
         заметно другой заголовок страницы и в разы меньший объём — значит, отдают не то."""
         title, size = r.get("title"), r.get("size") or 0
         b = t["base"]
-        if not b or (b["n"] < 5 and b["title"] != title):
+        if not b or (b["n"] < 5 and not title_match(b["title"], title)):
             t["base"], t["cand"] = dict(title=title, size=size, n=1), 0
             return None
-        if b["title"] == title:
+        if title_match(b["title"], title):
             b["n"] += 1
             b["size"] = round(b["size"] * 0.8 + size * 0.2)
             t["cand"] = 0
@@ -1132,12 +1370,18 @@ class Monitor:
         if t["cand"] >= 20:               # новый вид держится 20 проверок — сайт, видимо, обновили
             t["base"], t["cand"] = dict(title=title, size=size, n=5), 0
             return None
-        if b["size"] and size < b["size"] * 0.5:
+        if b["size"] and size < b["size"] * 0.7:
             was = f"«{b['title']}»" if b["title"] else "без заголовка"
             now = f"«{title}»" if title else "без заголовка"
             return (f"ответ не похож на обычный: заголовок {now} вместо {was}, "
                     f"{max(1, size // 1024)} КБ вместо ≈{max(1, b['size'] // 1024)} КБ")
         return None
+
+    @staticmethod
+    def _excluded(t):
+        """Контрольный сайт временно не голосует: его сервер недавно использовали для проверки имени,
+        и его сбой может быть остаточной блокировкой, а не состоянием сети."""
+        return t["status"] not in GOOD and tainted(t.get("ip"))
 
     def _update_mode(self, t_now):
         if not self.settings["controls"]:
@@ -1145,7 +1389,7 @@ class Monitor:
             return
         g = {}
         for t in self.ctl:
-            if t["status"] != PENDING:
+            if t["status"] != PENDING and not self._excluded(t):
                 g.setdefault(t["group"], []).append(t["status"] in GOOD)
         ru, fo = g.get("ru", []), g.get("foreign", [])
         mode = None
@@ -1223,7 +1467,8 @@ class Monitor:
             out["error"] = str(e)[:200]
         out["finished"] = now_ms()
         out["mode"] = self.mode
-        out["summary"] = diag_summary(out.get("global"), out.get("trace_tcp"), out.get("trace_icmp"), self.mode)
+        out["summary"] = diag_summary(out.get("global"), out.get("trace_tcp"), out.get("trace_icmp"), self.mode,
+                                      out.get("status"))
         self._db("INSERT INTO diags(tid,t,reason,data) VALUES(?,?,?,?)",
                  (t["id"], t_start, reason, json.dumps(out, ensure_ascii=False)))
         self.event("info", t["host"], "диагностика: " + out["summary"])
@@ -1295,9 +1540,11 @@ class Monitor:
                                     detail=t["detail"], ms=t["ms"], since=t["since"], fails=t["fails"],
                                     alerted=t["alerted"], diag_running=t["id"] in self.diag_running,
                                     warn=t["warn"], h3=t["h3"], kbps=t["kbps"], layers=self._layers_out(t),
+                                    excluded=t["group"] != "user" and self._excluded(t),
                                     spark=self.spark(t["id"], t_now) if t["group"] == "user" else []))
             next_in = max(0, round(self.next_at - time.time())) if (self.running and self.next_at) else None
             st = dict(version=VERSION, running=self.running, checked_at=self.checked_at, next_in=next_in, now=t_now,
+                      mode=self.mode,
                       settings=self.settings, targets=targets)
         with self.db_lock:
             ev = self.db.execute("SELECT t, kind, host, text FROM events ORDER BY t DESC LIMIT 150").fetchall()
@@ -1441,6 +1688,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+        self.send_header("Referrer-Policy", "no-referrer")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -1514,6 +1764,11 @@ class Handler(BaseHTTPRequestHandler):
         path, _ = self._route()
         try:
             n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._send(400, {"error": "bad length"})
+        if n < 0 or n > MAX_BODY:
+            return self._send(413, {"error": "too large"})
+        try:
             data = json.loads(self.rfile.read(n) or b"{}") if n else {}
         except Exception:
             return self._send(400, {"error": "bad json"})
@@ -1526,6 +1781,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/login":
             ip = self.client_address[0]
             now = time.time()
+            if len(MON.login_fails) > 1000:
+                MON.login_fails = {k: v for k, v in MON.login_fails.items() if v and now - v[-1] < LOGIN_WINDOW}
             fails = [x for x in MON.login_fails.get(ip, []) if now - x < LOGIN_WINDOW]
             MON.login_fails[ip] = fails
             if len(fails) >= LOGIN_MAX_FAILS:
