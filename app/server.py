@@ -13,6 +13,10 @@
   BASIC_AUTH  — "логин:пароль", если нужен вход по паролю (по умолчанию без пароля)
   ALT_DNS     — альтернативный DNS для сверки (по умолчанию Яндекс DNS)
   GLOBALPING_TOKEN — токен Globalping, если бесплатного лимита не хватит (необязательно)
+
+Агенты (точки проверки в других сетях) — тот же движок проверок, см. agent.py.
+Агент сам подключается к серверу (POST /api/agent/sync с ключом), забирает список ресурсов
+и присылает результаты. Сервер к агентам не подключается.
 """
 import base64
 import csv
@@ -71,6 +75,10 @@ MAX_READ = 64 * 1024
 STALL_MIN, STALL_MAX = 10_000, 30_000
 SPARK_HOURS, SPARK_BUCKETS = 6, 36
 KEEP_DAYS = 35
+AGENT_MIN_SYNC = 2          # агент может присылать результаты не чаще раза в 2 секунды
+AGENT_MAX_RESULTS = 400
+AGENT_NAME_MAX = 40
+AGENT_MAX_COUNT = 50
 
 # Контрольные сайты: разные компании и разные сети (AS), чтобы сбой одного не путал вывод.
 # Российские — те, что обычно попадают в белые списки; зарубежные — те, что в обычное время
@@ -1056,6 +1064,35 @@ def diag_summary(gp, tr_tcp, tr_icmp, mode=None, status=None):
     return "; ".join(parts) or "нет данных"
 
 
+AGENT_STATUSES = set(LABELS) - {PENDING}
+AGENT_LAYER_CODES = {L_DNS, L_IP, L_SNI, L_DATA, L_HTTP, L_QUIC}
+AGENT_LAYER_STATES = {"ok", "block", "server", "unknown", "skip"}
+
+
+def clean_agent_result(r):
+    """Результат от агента: берём только известные поля и значения, длину текста ограничиваем.
+    Ключ агента может утечь, поэтому присланному не доверяем."""
+    if not isinstance(r, dict):
+        return None
+    tid, status = r.get("id"), r.get("status")
+    if not isinstance(tid, str) or len(tid) > 40 or status not in AGENT_STATUSES:
+        return None
+    ms = r.get("ms")
+    ms = int(ms) if isinstance(ms, (int, float)) and not isinstance(ms, bool) and 0 <= ms <= 600_000 else None
+    out = dict(status=status, detail=str(r.get("detail") or "")[:300], ms=ms)
+    lay = r.get("layers")
+    if isinstance(lay, list):
+        clean = []
+        for x in lay[:10]:
+            if isinstance(x, dict) and x.get("code") in AGENT_LAYER_CODES and x.get("state") in AGENT_LAYER_STATES:
+                y = dict(code=x["code"], state=x["state"], text=str(x.get("text") or "")[:300])
+                if isinstance(x.get("bname"), str):
+                    y["bname"] = x["bname"][:60]
+                clean.append(y)
+        out["layers"] = clean
+    return tid, out
+
+
 def title_match(a, b):
     """Как у OONI: заголовки совпадают, если есть общее слово длиннее 4 букв (или они равны).
     Так «Новости — 30 ноября» и «Новости — 1 декабря» считаются одной страницей."""
@@ -1087,9 +1124,14 @@ class Monitor:
             CREATE TABLE IF NOT EXISTS sessions(h TEXT PRIMARY KEY, user TEXT, exp INTEGER);
             CREATE INDEX IF NOT EXISTS diags_tid ON diags(tid, t);
         """)
+        # src — откуда замер: NULL — сам сервер, иначе id агента
+        for tbl in ("checks", "incidents"):
+            if "src" not in [r[1] for r in self.db.execute(f"PRAGMA table_info({tbl})")]:
+                self.db.execute(f"ALTER TABLE {tbl} ADD COLUMN src TEXT")
+        self.db.commit()
         self.settings = dict(interval=30, confirm=2, timeout=7, sound=True, popup=True, controls=True,
                              diag_trace=True, diag_global=True,
-                             quic=True, ech=True, slow_kbps=300, changed=True)
+                             quic=True, ech=True, slow_kbps=300, changed=True, site_name="Сервер")
         self.diag_running = set()
         self.diag_last = {}
         self.gp_times = []
@@ -1102,6 +1144,7 @@ class Monitor:
         self.cycle_start = 0
         self._need_save = False
         self.auth = None
+        self.agents = []
         self._load()
         if self._need_save:
             self.save()
@@ -1124,6 +1167,241 @@ class Monitor:
                 return t
         return None
 
+    # --- агенты (точки проверки в других сетях)
+    @staticmethod
+    def _agent(aid, name, h, alert, created):
+        return dict(id=aid, name=name, hash=h, alert=alert, created=created or now_ms(),
+                    last_seen=None, online=False, version=None, ip=None, mode=None, res={}, last_sync=0)
+
+    @staticmethod
+    def _ares():
+        """Состояние одного ресурса глазами одного агента."""
+        return dict(status=PENDING, detail="", ms=None, since=now_ms(), fails=0, alerted=False,
+                    down_since=None, incident=None, layers=[], t=None)
+
+    def find_agent(self, aid):
+        return next((a for a in self.agents if a["id"] == aid), None)
+
+    def agent_by_token(self, tok):
+        if not tok or len(tok) > 200:
+            return None
+        h = hashlib.sha256(tok.encode()).hexdigest()
+        found = None
+        for a in self.agents:                      # сравниваем со всеми, чтобы время ответа не выдавало ключ
+            if hmac.compare_digest(a["hash"], h):
+                found = a
+        return found
+
+    @staticmethod
+    def _clean_name(name):
+        name = re.sub(r"\s+", " ", str(name or "")).strip()[:AGENT_NAME_MAX]
+        return name
+
+    def add_agent(self, name):
+        name = self._clean_name(name)
+        if not name:
+            return None, None
+        tok = "ta_" + secrets.token_urlsafe(32)
+        with self.lock:
+            a = self._agent("a" + uuid.uuid4().hex[:8], name, hashlib.sha256(tok.encode()).hexdigest(), False, None)
+            self.agents.append(a)
+            self.save()
+        self.event("info", "", f"добавлен агент «{name}»")
+        return a, tok
+
+    def new_agent_token(self, aid):
+        tok = "ta_" + secrets.token_urlsafe(32)
+        with self.lock:
+            a = self.find_agent(aid)
+            if not a:
+                return None
+            a["hash"] = hashlib.sha256(tok.encode()).hexdigest()
+            self.save()
+        self.event("info", "", f"агенту «{a['name']}» выдан новый ключ, старый больше не действует")
+        return tok
+
+    def update_agent(self, aid, name=None, alert=None):
+        with self.lock:
+            a = self.find_agent(aid)
+            if not a:
+                return False
+            if name is not None and self._clean_name(name):
+                a["name"] = self._clean_name(name)
+            if alert is not None:
+                a["alert"] = bool(alert)
+            self.save()
+        return True
+
+    def remove_agent(self, aid):
+        with self.lock:
+            a = self.find_agent(aid)
+            if not a:
+                return False
+            self.agents.remove(a)
+            self.save()
+        self._db("UPDATE incidents SET end=? WHERE src=? AND end IS NULL", (now_ms(), aid))
+        self.event("info", "", f"удалён агент «{a['name']}»")
+        return True
+
+    def agent_config(self, a):
+        """Что агент должен проверять. Никаких других команд сервер агенту не даёт."""
+        s = self.settings
+        return dict(ok=True, agent=dict(id=a["id"], name=a["name"]), interval=s["interval"], timeout=s["timeout"],
+                    opts=dict(quic=s["quic"], ech=s["ech"]),
+                    targets=[dict(id=t["id"], url=t["url"], group=t["group"]) for t in self.active()])
+
+    def agent_sync(self, a, data, ip):
+        """Агент прислал результаты прошлого цикла — применяем и отдаём список на следующий."""
+        t_now = now_ms()
+        with self.lock:
+            a["last_sync"] = time.time()
+            a["last_seen"] = t_now
+            a["ip"] = ip
+            v = data.get("version")
+            a["version"] = re.sub(r"[^0-9A-Za-z.+-]", "", str(v))[:20] if v else None
+            if not a["online"]:
+                a["online"] = True
+                self.event("info", "", f"агент «{a['name']}» на связи", t_now)
+            results = []
+            raw = data.get("results")
+            for r in (raw if isinstance(raw, list) else [])[:AGENT_MAX_RESULTS]:
+                c = clean_agent_result(r)
+                if c:
+                    results.append(c)
+            self._apply_agent(a, results, t_now)
+            return self.agent_config(a)
+
+    def _apply_agent(self, a, results, t_now):
+        rows = []
+        confirm = self.settings["confirm"]
+        name = a["name"]
+        for tid, r in results:
+            t = self.find(tid)
+            if not t:
+                continue
+            st = a["res"].get(tid) or self._ares()
+            a["res"][tid] = st
+            good = r["status"] in GOOD
+            if st["status"] == PENDING or good != (st["status"] in GOOD):
+                st["since"] = t_now
+            prev_status = st["status"]
+            if good:
+                lay = []
+            elif r.get("layers") is not None:
+                lay = r["layers"]
+            else:
+                lay = st["layers"] if r["status"] == prev_status else []
+            st.update(status=r["status"], detail=r["detail"], ms=r["ms"], layers=lay, t=t_now)
+            rows.append((tid, t_now, r["status"], r["ms"], a["id"]))
+            if t["group"] != "user":
+                continue
+            if not good and st["incident"] and r["status"] != prev_status:
+                self._db("UPDATE incidents SET status=?, detail=? WHERE id=?", (r["status"], r["detail"], st["incident"]))
+            if good:
+                if st["alerted"]:
+                    mins = round((t_now - (st["down_since"] or t_now)) / 60000)
+                    d = f"{mins} мин" if mins >= 1 else "меньше минуты"
+                    self.event("good", t["host"], f"снова доступен у «{name}» (был недоступен {d})", t_now)
+                if st["incident"]:
+                    self._db("UPDATE incidents SET end=? WHERE id=?", (t_now, st["incident"]))
+                st.update(fails=0, alerted=False, down_since=None, incident=None)
+            else:
+                st["fails"] += 1
+                if st["fails"] == 1:
+                    st["down_since"] = t_now
+                if st["fails"] >= confirm and not st["alerted"]:
+                    st["alerted"] = True
+                    st["since"] = st["down_since"]
+                    bl = [x.get("bname") or LAYER_NAMES[x["code"]] for x in st["layers"] if x["state"] == "block"]
+                    self.event("bad" if a["alert"] else "warn", t["host"],
+                               f"недоступен у «{name}» — {LABELS[st['status']]}" + (" · блокировки: " + ", ".join(bl) if bl else ""),
+                               t_now)
+                    cur = self._db("INSERT INTO incidents(tid,start,end,status,detail,src) VALUES(?,?,NULL,?,?,?)",
+                                   (tid, st["down_since"], st["status"], st["detail"], a["id"]))
+                    st["incident"] = cur.lastrowid
+                    log("СБОЙ У АГЕНТА", name, t["host"], LABELS[st["status"]])
+        self._update_agent_mode(a, t_now)
+        if rows:
+            self._db("INSERT INTO checks(tid,t,status,ms,src) VALUES(?,?,?,?,?)", rows, many=True)
+
+    def _update_agent_mode(self, a, t_now):
+        g = {}
+        for t in self.ctl:
+            st = a["res"].get(t["id"])
+            if st and st["status"] != PENDING:
+                g.setdefault(t["group"], []).append(st["status"] in GOOD)
+        ru, fo = g.get("ru", []), g.get("foreign", [])
+        mode = None
+        if ru and fo and self.settings["controls"]:
+            r, f = sum(ru) / len(ru), sum(fo) / len(fo)
+            if r <= MOSTLY_DOWN and f <= MOSTLY_DOWN:
+                mode = "nonet"
+            elif r >= MOSTLY_UP and f <= MOSTLY_DOWN:
+                mode = "whitelist"
+        if mode != a["mode"]:
+            if mode == "whitelist":
+                self.event("warn", "", f"у точки «{a['name']}» похоже на режим белых списков", t_now)
+            elif mode == "nonet":
+                self.event("net", "", f"у точки «{a['name']}» нет связи даже с российскими сайтами", t_now)
+            elif a["mode"] is not None:
+                self.event("info", "", f"у точки «{a['name']}» связь с контрольными сайтами восстановлена", t_now)
+            a["mode"] = mode
+
+    def agent_offline_ms(self):
+        return max(90, 3 * self.settings["interval"] + 30) * 1000
+
+    def _check_agents(self, t_now):
+        """Агент, который давно не присылал результатов, — «не на связи». Его прежние результаты
+        больше не показываем, незакрытые сбои закрываем временем последней связи."""
+        with self.lock:
+            for a in self.agents:
+                if a["online"] and (a["last_seen"] is None or t_now - a["last_seen"] > self.agent_offline_ms()):
+                    a["online"] = False
+                    self.event("net", "", f"агент «{a['name']}» не на связи с {dt.datetime.fromtimestamp(a['last_seen'] / 1000):%H:%M:%S}"
+                               if a["last_seen"] else f"агент «{a['name']}» не на связи", t_now)
+                    self._db("UPDATE incidents SET end=? WHERE src=? AND end IS NULL", (a["last_seen"] or t_now, a["id"]))
+                    a["res"] = {}
+                    a["mode"] = None
+
+    def _cross(self, t):
+        """Сравнение точек: где ресурс открывается, а где нет. Точки без интернета не считаем."""
+        pts = []
+        if t["status"] != PENDING and self.mode != "nonet":
+            pts.append((self.settings["site_name"], t["status"] in GOOD))
+        for a in self.agents:
+            st = a["res"].get(t["id"])
+            if a["online"] and st and st["status"] != PENDING and a["mode"] != "nonet":
+                pts.append((a["name"], st["status"] in GOOD))
+        if len(pts) < 2:
+            return None
+        bad = [n for n, g in pts if not g]
+        ok = [n for n, g in pts if g]
+        q = lambda xs: ", ".join(f"«{x}»" for x in xs)
+        if not bad:
+            return None
+        if not ok:
+            return dict(kind="all", text=f"Не открывается ни из одной точки ({len(pts)}) — похоже на сбой самого сайта "
+                                         "или блокировку везде")
+        return dict(kind="some", text=f"Не открывается: {q(bad)}. Работает: {q(ok)} — значит, дело в канале "
+                                      f"{'этой точки' if len(bad) == 1 else 'этих точек'}, а не в самом сайте")
+
+    def _sources_out(self, t):
+        out = []
+        for a in self.agents:
+            st = a["res"].get(t["id"]) if a["online"] else None
+            item = dict(aid=a["id"], name=a["name"], online=a["online"], alert=a["alert"], mode=a["mode"])
+            if st:
+                lay = [dict(x, name=STEP_NAMES[x["code"]], bname=x.get("bname") or LAYER_NAMES[x["code"]]) for x in st["layers"]]
+                if lay and a["mode"] == "whitelist" and st["status"] not in GOOD:
+                    lay.append(dict(code=L_WL, name=STEP_NAMES[L_WL], bname=LAYER_NAMES[L_WL], state="block",
+                                    text="у этой точки сейчас режим белых списков"))
+                item.update(status=st["status"], label=LABELS[st["status"]], detail=st["detail"], ms=st["ms"],
+                            since=st["since"], fails=st["fails"], alerted=st["alerted"], layers=lay)
+            else:
+                item.update(status=None)
+            out.append(item)
+        return out
+
     # --- сохранение
     def _load(self):
         try:
@@ -1143,20 +1421,29 @@ class Monitor:
             p = parse_url(it.get("url"))
             if p:
                 self.user.append(self._target(it["id"], "user", it.get("name") or self._default_name(p), p))
+        for a in d.get("agents", []):
+            if isinstance(a, dict) and all(isinstance(a.get(k), str) and a.get(k) for k in ("id", "name", "hash")):
+                self.agents.append(self._agent(a["id"], a["name"], a["hash"], bool(a.get("alert")), a.get("created")))
         # незакрытые инциденты: продолжаем их после перезапуска
         with self.db_lock:
-            rows = self.db.execute("SELECT id, tid, start, status, detail FROM incidents WHERE end IS NULL").fetchall()
-        for iid, tid, start, status, detail in rows:
+            rows = self.db.execute("SELECT id, tid, start, status, detail, src FROM incidents WHERE end IS NULL").fetchall()
+        for iid, tid, start, status, detail, src in rows:
             t = self.find(tid)
-            if t:
+            a = self.find_agent(src) if src else None
+            if t and not src:
                 t.update(status=status, detail=detail or "", since=start, down_since=start,
                          alerted=True, incident=iid, fails=self.settings["confirm"])
+            elif t and a:
+                a["res"][tid] = dict(self._ares(), status=status, detail=detail or "", since=start, down_since=start,
+                                     alerted=True, incident=iid, fails=self.settings["confirm"])
             else:
                 self._db("UPDATE incidents SET end=? WHERE id=?", (now_ms(), iid))
 
     def save(self):
         d = dict(settings=self.settings, running=self.running, auth=self.auth,
-                 targets=[dict(id=t["id"], name=t["name"], url=t["url"]) for t in self.user])
+                 targets=[dict(id=t["id"], name=t["name"], url=t["url"]) for t in self.user],
+                 agents=[dict(id=a["id"], name=a["name"], hash=a["hash"], alert=a["alert"], created=a["created"])
+                         for a in self.agents])
         tmp = self.cfg_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False, indent=2)
@@ -1245,6 +1532,10 @@ class Monitor:
                 self.apply(results)
             except Exception as e:
                 log("ошибка цикла проверок:", e)
+            try:
+                self._check_agents(now_ms())
+            except Exception as e:
+                log("ошибка проверки агентов:", e)
             if time.time() - last_purge > 3600:
                 cut = now_ms() - KEEP_DAYS * 86400_000
                 self._db("DELETE FROM checks WHERE t<?", (cut,))
@@ -1319,7 +1610,7 @@ class Monitor:
             self.checked_at = t_now
             self._update_mode(t_now)
         if rows:
-            self._db("INSERT INTO checks VALUES(?,?,?,?)", rows, many=True)
+            self._db("INSERT INTO checks(tid,t,status,ms) VALUES(?,?,?,?)", rows, many=True)
 
     def _warnings(self, t, r, good, confirm, t_now):
         """Предупреждения по рабочему сайту: показываем после `confirm` проверок подряд, пишем в журнал."""
@@ -1504,7 +1795,7 @@ class Monitor:
         start = t_now - SPARK_HOURS * 3600_000
         step = SPARK_HOURS * 3600_000 // SPARK_BUCKETS
         with self.db_lock:
-            rows = self.db.execute("SELECT t, status, ms FROM checks WHERE tid=? AND t>=? ORDER BY t",
+            rows = self.db.execute("SELECT t, status, ms FROM checks WHERE tid=? AND t>=? AND src IS NULL ORDER BY t",
                                    (tid, start)).fetchall()
         buckets = [None] * SPARK_BUCKETS
         for t, status, ms in rows:
@@ -1542,9 +1833,13 @@ class Monitor:
                                     warn=t["warn"], h3=t["h3"], kbps=t["kbps"], layers=self._layers_out(t),
                                     excluded=t["group"] != "user" and self._excluded(t),
                                     spark=self.spark(t["id"], t_now) if t["group"] == "user" else []))
+                if t["group"] == "user" and self.agents:
+                    targets[-1].update(sources=self._sources_out(t), cross=self._cross(t))
             next_in = max(0, round(self.next_at - time.time())) if (self.running and self.next_at) else None
             st = dict(version=VERSION, running=self.running, checked_at=self.checked_at, next_in=next_in, now=t_now,
                       mode=self.mode,
+                      agents=[dict(id=a["id"], name=a["name"], online=a["online"], last_seen=a["last_seen"],
+                                   alert=a["alert"], mode=a["mode"]) for a in self.agents],
                       settings=self.settings, targets=targets)
         with self.db_lock:
             ev = self.db.execute("SELECT t, kind, host, text FROM events ORDER BY t DESC LIMIT 150").fetchall()
@@ -1559,34 +1854,41 @@ class Monitor:
         a, b = int(start.timestamp() * 1000), int(end.timestamp() * 1000)
         with self.db_lock:
             rows = self.db.execute(
-                "SELECT start, end, status, detail FROM incidents WHERE tid=? AND start<? AND (end IS NULL OR end>?) ORDER BY start",
+                "SELECT start, end, status, detail, src FROM incidents WHERE tid=? AND start<? AND (end IS NULL OR end>?) ORDER BY start",
                 (tid, b, a)).fetchall()
-            first = self.db.execute("SELECT MIN(t) FROM checks WHERE tid=?", (tid,)).fetchone()[0]
-            checks = self.db.execute("SELECT t, status FROM checks WHERE tid=? AND t>=? AND t<? ORDER BY t",
+            first = self.db.execute("SELECT MIN(t) FROM checks WHERE tid=? AND src IS NULL", (tid,)).fetchone()[0]
+            checks = self.db.execute("SELECT t, status, src FROM checks WHERE tid=? AND t>=? AND t<? ORDER BY t",
                                      (tid, a, b)).fetchall()
-        incidents = [dict(start=s, end=e, status=st, label=LABELS.get(st, st), detail=d or "", alerted=True, checks=None)
-                     for s, e, st, d in rows]
+        names = {x["id"]: x["name"] for x in self.agents}
+        src_name = lambda src: "" if not src else names.get(src, "удалённая точка")
+        incidents = [dict(start=s, end=e, status=st, label=LABELS.get(st, st), detail=d or "", alerted=True, checks=None,
+                          src=src, src_name=src_name(src))
+                     for s, e, st, d, src in rows]
 
-        # Кратковременные сбои: неудачные проверки подряд, которые не дотянули до тревоги
-        def covered(t):
-            return any(i["start"] <= t and (i["end"] is None or t < i["end"]) for i in incidents)
-        blips, run = [], None
-        for t, st in checks:
+        # Кратковременные сбои: неудачные проверки подряд, которые не дотянули до тревоги (отдельно по каждой точке)
+        def covered(t, src):
+            return any(i["src"] == src and i["start"] <= t and (i["end"] is None or t < i["end"]) for i in incidents)
+        blips, runs = [], {}
+        for t, st, src in checks:
+            run = runs.get(src)
             if st in GOOD:
                 if run:
                     run["end"] = t
-                    if not covered(run["start"]):
+                    if not covered(run["start"], src):
                         blips.append(run)
-                    run = None
+                    runs[src] = None
             elif run is None:
-                run = dict(start=t, end=None, status=st, label=LABELS.get(st, st), detail="", alerted=False, checks=1)
+                runs[src] = dict(start=t, end=None, status=st, label=LABELS.get(st, st), detail="", alerted=False, checks=1,
+                                 src=src, src_name=src_name(src))
             else:
                 run["checks"] += 1
-        if run and not covered(run["start"]):
-            blips.append(run)
+        for src, run in runs.items():
+            if run and not covered(run["start"], src):
+                blips.append(run)
 
         allx = sorted(incidents + blips, key=lambda x: x["start"])
-        return {"from": a, "to": b, "now": now_ms(), "first_check": first, "incidents": allx}
+        return {"from": a, "to": b, "now": now_ms(), "first_check": first, "incidents": allx,
+                "site_name": self.settings["site_name"]}
 
     # --- действия
     def add(self, links):
@@ -1615,8 +1917,9 @@ class Monitor:
             if not t:
                 return False
             self.user.remove(t)
-            if t["incident"]:
-                self._db("UPDATE incidents SET end=? WHERE id=?", (now_ms(), t["incident"]))
+            self._db("UPDATE incidents SET end=? WHERE tid=? AND end IS NULL", (now_ms(), tid))
+            for a in self.agents:
+                a["res"].pop(tid, None)
             self.save()
         self.event("info", t["host"], "удалён из мониторинга")
         return True
@@ -1638,6 +1941,7 @@ class Monitor:
             if "confirm" in d: s["confirm"] = clamp(d["confirm"], 1, 20, s["confirm"])
             if "timeout" in d: s["timeout"] = clamp(d["timeout"], 2, 30, s["timeout"])
             if "slow_kbps" in d: s["slow_kbps"] = clamp(d["slow_kbps"], 0, 1_000_000, s["slow_kbps"])
+            if "site_name" in d: s["site_name"] = self._clean_name(d["site_name"]) or s["site_name"]
             for k in ("sound", "popup", "controls", "diag_trace", "diag_global", "quic", "ech", "changed"):
                 if k in d:
                     s[k] = bool(d[k])
@@ -1736,12 +2040,12 @@ class Handler(BaseHTTPRequestHandler):
             if path.endswith(".csv"):
                 buf = io.StringIO()
                 w = csv.writer(buf, delimiter=";")
-                w.writerow(["ресурс", "начало", "конец", "длительность, с", "тревога", "код", "тип блокировки", "подробности"])
+                w.writerow(["ресурс", "точка", "начало", "конец", "длительность, с", "тревога", "код", "тип блокировки", "подробности"])
                 fmt = lambda ms: dt.datetime.fromtimestamp(ms / 1000).strftime("%d.%m.%Y %H:%M:%S")
                 for it in h["incidents"]:
                     e = it["end"] or h["now"]
                     kind = "да" if it["alerted"] else f"нет, кратковременный ({it['checks']} пров.)"
-                    w.writerow([t["host"], fmt(it["start"]), fmt(it["end"]) if it["end"] else "продолжается",
+                    w.writerow([t["host"], it["src_name"] or h["site_name"], fmt(it["start"]), fmt(it["end"]) if it["end"] else "продолжается",
                                 round((e - it["start"]) / 1000), kind, it["status"], it["label"], it["detail"]])
                 fn = f"incidents_{t['host']}_{rng}.csv"
                 return self._send(200, "﻿" + buf.getvalue(), "text/csv; charset=utf-8",
@@ -1752,28 +2056,64 @@ class Handler(BaseHTTPRequestHandler):
             if not MON.find(tid):
                 return self._send(404, {"error": "not found"})
             return self._send(200, MON.diags(tid))
+        if path == "/api/agents":
+            if not self._user():
+                return self._send(401, {"error": "auth"})
+            with MON.lock:
+                items = [dict(id=a["id"], name=a["name"], online=a["online"], last_seen=a["last_seen"], version=a["version"],
+                              ip=a["ip"], alert=a["alert"], mode=a["mode"], created=a["created"]) for a in MON.agents]
+            return self._send(200, {"agents": items, "version": VERSION})
         if path in ("/", "/index.html") or not path.startswith("/api/"):
             fp = os.path.join(STATIC_DIR, "index.html")
             with open(fp, "rb") as f:
                 return self._send(200, f.read(), "text/html; charset=utf-8")
         return self._send(404, {"error": "not found"})
 
-    def do_POST(self):
-        if not self._auth_ok():
-            return
-        path, _ = self._route()
+    def _read_json(self):
+        """Тело запроса как словарь или None (ответ об ошибке уже отправлен)."""
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
-            return self._send(400, {"error": "bad length"})
+            self._send(400, {"error": "bad length"})
+            return None
         if n < 0 or n > MAX_BODY:
-            return self._send(413, {"error": "too large"})
+            self._send(413, {"error": "too large"})
+            return None
         try:
             data = json.loads(self.rfile.read(n) or b"{}") if n else {}
         except Exception:
-            return self._send(400, {"error": "bad json"})
+            data = None
         if not isinstance(data, dict):
-            return self._send(400, {"error": "bad json"})
+            self._send(400, {"error": "bad json"})
+            return None
+        return data
+
+    def _agent_sync(self):
+        """Обмен с агентом. Вход — только по ключу агента (пароль страницы и вход администратора не нужны)."""
+        a = MON.agent_by_token(self.headers.get("X-Agent-Token", ""))
+        if not a:
+            time.sleep(0.5)
+            return self._send(401, {"error": "bad agent token"})
+        if time.time() - a["last_sync"] < AGENT_MIN_SYNC:
+            return self._send(429, {"error": "too often"})
+        data = self._read_json()
+        if data is None:
+            return
+        ip = self.client_address[0]
+        fwd = self.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        if fwd:
+            ip = f"{fwd[:45]} (через {ip})"
+        return self._send(200, MON.agent_sync(a, data, ip))
+
+    def do_POST(self):
+        path, _ = self._route()
+        if path == "/api/agent/sync":
+            return self._agent_sync()
+        if not self._auth_ok():
+            return
+        data = self._read_json()
+        if data is None:
+            return
         # защита от CSRF: такой заголовок может поставить только наша страница, а не чужой сайт или форма
         if self.headers.get("X-TSPU") != "1":
             return self._send(403, {"error": "forbidden"})
@@ -1840,6 +2180,22 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             MON.set_settings(data)
             return self._send(200, {"ok": True, "settings": MON.settings})
+        if path == "/api/agents/add":
+            if len(MON.agents) >= AGENT_MAX_COUNT:
+                return self._send(400, {"error": f"Не больше {AGENT_MAX_COUNT} агентов"})
+            a, tok = MON.add_agent(data.get("name"))
+            if not a:
+                return self._send(400, {"error": "Укажите название точки, например «Филиал на Ленина»"})
+            return self._send(200, {"ok": True, "agent": dict(id=a["id"], name=a["name"]), "token": tok})
+        if path == "/api/agents/remove":
+            return self._send(200, {"ok": MON.remove_agent(str(data.get("id", "")))})
+        if path == "/api/agents/update":
+            ok = MON.update_agent(str(data.get("id", "")), name=data.get("name") if "name" in data else None,
+                                  alert=data.get("alert") if "alert" in data else None)
+            return self._send(200, {"ok": ok})
+        if path == "/api/agents/token":
+            tok = MON.new_agent_token(str(data.get("id", "")))
+            return self._send(200 if tok else 404, {"ok": bool(tok), "token": tok})
         return self._send(404, {"error": "not found"})
 
 

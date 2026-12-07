@@ -179,7 +179,7 @@ def seed(mon):
             else:
                 wave = 1 + 0.12 * ((k // 9) % 5)
                 rows.append((t["id"], ts, "OK", int(base * wave * random.uniform(0.85, 1.15))))
-    mon._db("INSERT INTO checks VALUES(?,?,?,?)", rows, many=True)
+    mon._db("INSERT INTO checks(tid,t,status,ms) VALUES(?,?,?,?)", rows, many=True)
     for tid, a, b, st, det, alerted in incidents:
         if alerted:
             mon._db("INSERT INTO incidents(tid,start,end,status,detail) VALUES(?,?,?,?,?)", (tid, a, b, st, det))
@@ -206,8 +206,45 @@ def seed(mon):
     mon._db("INSERT INTO diags(tid,t,reason,data) VALUES(?,?,?,?)",
             (crm["id"], now - 190 * 60_000, "тревога", json.dumps(d, ensure_ascii=False)))
     mon.diag_last = {t["id"]: time.time() for t, _ in added}   # не запускать новую диагностику
+
+    # Агенты — выдуманные точки проверки. Результаты им подставляет agent_feeder()
+    mon.settings["site_name"] = "Главный офис"
+    for name in ("Филиал Север", "Резервный канал"):
+        mon.add_agent(name)
+    north = mon.agents[0]
+    mail = next(t for t, _ in added if t["host"] == "mail.example.ru")
+    a = now - (60 * 24 + 200) * 60_000
+    mon._db("INSERT INTO incidents(tid,start,end,status,detail,src) VALUES(?,?,?,?,?,?)",
+            (mail["id"], a, a + 14 * 60_000, "IP_BLOCK", "демо-данные", north["id"]))
+    mon._db("DELETE FROM events WHERE text LIKE '%агент%'")
     mon.auth["default"] = False
     mon.save()
+
+
+def agent_feeder(mon):
+    """Каждые 5 секунд «присылает» результаты от выдуманных агентов. Сценарий — общий с fake_check."""
+    jitter = lambda b: int(b * random.uniform(0.85, 1.2))
+    layers_ip = [dict(code="DNS", state="ok", text="адрес получен: 203.0.113.30"),
+                 dict(code="IP", state="block", text="203.0.113.30: TCP-соединение не устанавливается — адрес недоступен из этой сети"),
+                 dict(code="SNI", state="ok", text="с именем этого сайта соединение с посторонним зарубежным сервером проходит — имя не в списке ТСПУ"),
+                 dict(code="DATA", state="skip", text="не дошло: проверка остановилась раньше"),
+                 dict(code="HTTP", state="skip", text="не дошло: проверка остановилась раньше")]
+    while True:
+        sc = scenario()
+        for i, a in enumerate(list(mon.agents)):
+            res = []
+            for t in mon.active():
+                if t["group"] != "user":
+                    res.append(dict(id=t["id"], status="OK", detail="", ms=jitter(60 + 40 * i)))
+                elif sc == "fail" and i == 0 and t["host"] == "mail.example.ru":
+                    res.append(dict(id=t["id"], status="IP_BLOCK", detail="203.0.113.30: таймаут TCP-соединения", ms=None, layers=layers_ip))
+                else:
+                    res.append(dict(id=t["id"], status="OK", detail="", ms=jitter(int(BASE.get(t["host"], 300) * (1.25 + 0.3 * i)))))
+            try:
+                mon.agent_sync(a, {"version": server.VERSION, "results": res}, f"198.51.100.{20 + i}")
+            except Exception as e:
+                print("агент-демо:", e, flush=True)
+        time.sleep(5)
 
 
 def main():
@@ -215,6 +252,7 @@ def main():
     server.MON = mon = server.Monitor()
     seed(mon)
     threading.Thread(target=mon.loop, daemon=True).start()
+    threading.Thread(target=agent_feeder, args=(mon,), daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", port), server.Handler)
     srv.daemon_threads = True
     print(f"Демо: http://127.0.0.1:{port}  (сценарий: {SCEN})", flush=True)

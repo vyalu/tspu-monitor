@@ -190,6 +190,46 @@ main.dim > *{opacity:.55}
 .r-more summary{cursor:pointer;font-size:12.5px;color:var(--muted);width:max-content}
 .r-more summary:hover{color:var(--text)}
 .r-more .mono{font-size:12.5px;color:var(--muted);margin-top:6px;overflow-wrap:anywhere}
+.r-pts{flex:1 1 100%;min-width:0;border-top:1px solid var(--divider);padding-top:12px;margin-top:-2px;display:flex;flex-direction:column;gap:8px}
+.res.bad .r-pts{border-top-color:var(--bad-bd)}
+.r-pts.quiet{padding-top:10px}
+.pts-ok{display:flex;gap:7px;align-items:flex-start;font-size:13px;color:var(--muted)}
+.pts-ok svg{width:16px;height:16px;flex:0 0 16px;color:var(--ok);margin-top:1px}
+.pts-ok .mono{font-size:12.5px}
+.res.bad .r-full + .r-pts{border-top:0;padding-top:0;margin-top:0}
+.pts{display:flex;flex-wrap:wrap;align-items:center;gap:6px;list-style:none;margin:0;padding:0}
+.pts .lk{font-size:12.5px;color:var(--muted);margin-right:2px}
+.pt{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:2px 11px 2px 8px;border-radius:8px;font-size:13.5px;font-weight:600;
+  background:var(--surface);border:1px solid var(--border);color:var(--text)}
+.pt svg{width:16px;height:16px;flex:0 0 16px}
+.pt .ms{font-family:var(--mono);font-size:12.5px;font-weight:500;color:var(--muted)}
+.pt.ok svg{color:var(--ok)}
+.pt.bad{background:var(--bad-solid);border-color:var(--bad-solid);color:#fff}
+.pt.bad .ms{color:#fff;opacity:.85}
+.pt.off{background:transparent;border-style:dashed;color:var(--muted);font-weight:500}
+.pt .pw{font-weight:500}
+.cross{font-size:13.5px;font-weight:600;display:flex;gap:8px;align-items:flex-start}
+.cross svg{width:16px;height:16px;flex:0 0 16px;margin-top:2px}
+.cross.some{color:var(--warn)} .cross.all{color:var(--bad)}
+.pt-more summary{cursor:pointer;font-size:12.5px;color:var(--muted);width:max-content}
+.pt-more summary:hover{color:var(--text)}
+.pt-more .chain{margin-top:8px}
+.pt-more .why{margin-top:6px}
+/* агенты в настройках */
+.ag-list{display:flex;flex-direction:column;gap:8px;margin:6px 0 10px}
+.ag{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--surface)}
+.ag .ag-n{font-weight:600;font-size:14.5px;overflow-wrap:anywhere}
+.ag .ag-m{flex:1 1 100%;font-size:12.5px;color:var(--muted)}
+.ag .ag-a{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.ag label{display:inline-flex;gap:6px;align-items:center;font-size:13px;cursor:pointer}
+.ag-tok{border:1px solid var(--info);background:var(--info-bg);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
+.ag-tok h4{font-size:14px;font-weight:600;color:var(--info)}
+.ag-tok .key{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ag-tok code,.ag-tok pre{font-family:var(--mono);font-size:12.5px;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:6px 8px;overflow-wrap:anywhere;white-space:pre-wrap;color:var(--text);margin:0}
+.ag-tok code{flex:1 1 260px;user-select:all}
+.ag-tabs{display:flex;gap:4px;flex-wrap:wrap}
+.ag-tabs button[aria-pressed="true"]{background:var(--surface);color:var(--text);border-color:var(--border2)}
+.ag-tok p{font-size:13px;color:var(--text)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .r-spark{flex:0 1 220px;min-width:160px}
 .sp-h{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:12px;color:var(--muted);margin-bottom:4px}
@@ -522,6 +562,16 @@ input[role="switch"]:checked::after{transform:translateX(18px)}
         <span class="muted" style="font-size:12.5px;flex:1 1 100%">С ECH браузер может не открыть сайт, хотя монитор его видит.</span></div>
       <div class="sw-row"><label for="fChanged"><input type="checkbox" role="switch" id="fChanged">Сверять ответ с обычным (заголовок и размер страницы)</label></div>
       <div class="fields"><div class="field"><label for="fSlow">Замедление: скорость ниже, кбит/с (0 — не проверять)</label><input id="fSlow" type="number" min="0" max="1000000" inputmode="numeric"></div></div>
+      <h3 class="set-sub" id="agSec">Точки проверки — агенты <span class="muted" style="font-weight:400;font-size:13px">— те же ресурсы из других сетей</span></h3>
+      <div class="fields"><div class="field"><label for="fSite">Как называть эту точку (где стоит сервер)</label><input id="fSite" maxlength="40" placeholder="например, Главный офис" style="font-family:var(--sans)"></div></div>
+      <div class="ag-list" id="agList"></div>
+      <div class="ag-tok" id="agTok" hidden></div>
+      <div class="add-row" style="align-items:flex-end">
+        <div class="field" style="flex:1 1 240px"><label for="agName">Новая точка</label><input id="agName" maxlength="40" placeholder="например, Филиал на Ленина" style="font-family:var(--sans)"></div>
+        <button type="button" class="btn sec" id="agAdd"><span id="agAddIco"></span>Добавить агента</button>
+      </div>
+      <span class="form-msg" id="agMsg" aria-live="polite"></span>
+      <div class="hint">Агент — программа в другой сети (филиал, резервный канал, другой провайдер). Она проверяет те же ресурсы и присылает результаты сюда, а на карточке видно, где ресурс открывается, а где нет. Агент сам подключается к монитору: в его сети не нужно открывать порты, но адрес монитора должен быть ему доступен — через VPN или HTTPS.</div>
       <div class="acct" id="acct">
         <h3>Логин и пароль администратора</h3>
         <div class="fields">
@@ -591,7 +641,8 @@ var P = {
   x:'<path d="M6 6l12 12M18 6L6 18"/>',
   download:'<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
   lock:'<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
-  key:'<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/>'
+  key:'<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/>',
+  copy:'<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>'
 };
 var ic = function(n, sw){ return '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="'+(sw||2.2)+'" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+P[n]+'</svg>'; };
 
@@ -772,6 +823,40 @@ var cap = function(x){ return x.charAt(0).toUpperCase() + x.slice(1); };
 function layerNames(t){
   return (t.layers || []).filter(function(x){ return x.state === 'block'; }).map(function(x){ return x.bname || x.name; }).join(', ');
 }
+var SHORT = {DNS:'нет DNS', DNS_SPOOF:'подмена DNS', IP_BLOCK:'блок по IP', REFUSED:'отказ соединения', SNI_BLOCK:'блок по SNI',
+  FAKE_CERT:'подмена сертификата', TCP_16_20:'обрыв 16–20 КБ', STALL:'нет ответа', ERROR:'ошибка', HTTP_DENIED:'отказ HTTP 403/451',
+  HTTP_ERROR:'ошибка HTTP', HTTP_STUB:'заглушка', TLS_SLOW:'замедление', TLS_ERROR:'ошибка TLS'};
+var shortLbl = function(st){ return SHORT[st] || lbl(st); };
+function srcState(x){ return x.status == null ? 'off' : GOOD[x.status] ? 'ok' : x.status === 'PENDING' ? 'off' : 'bad'; }
+function pointsHtml(t){
+  var src = t.sources || [];
+  if (!src.length) return '';
+  var site = (S.settings && S.settings.site_name) || 'Сервер';
+  var me = {name: site, status: t.status, label: lbl(t.status), ms: t.ms, detail: t.detail, me: true};
+  var chip = function(x){
+    var st = x.me ? (isGood(x) ? 'ok' : isPend(x) ? 'off' : 'bad') : srcState(x);
+    var tail = st === 'ok' ? (x.ms != null ? '<span class="ms">'+x.ms+' мс</span>' : '') :
+      st === 'bad' ? '<span class="pw">· '+esc(shortLbl(x.status))+'</span>' :
+      '<span class="pw">· '+(x.me ? 'первая проверка' : !x.online ? 'не на связи' : 'ждём данных')+'</span>';
+    var tip = x.name + ': ' + (st === 'off' ? (x.me ? 'первая проверка' : !x.online ? 'агент не на связи' : 'агент ещё не прислал результат') : lbl(x.status) + (x.detail ? ' — ' + x.detail : '')) +
+      (x.mode === 'nonet' ? ' (у точки нет интернета)' : x.mode === 'whitelist' ? ' (у точки режим белых списков)' : '');
+    return '<li class="pt '+st+'" title="'+esc(tip)+'">'+(st === 'ok' ? ic('check') : st === 'bad' ? ic('x') : ic('cloudoff'))+esc(x.name)+tail+'</li>';
+  };
+  var live = src.filter(function(x){ return srcState(x) !== 'off'; }), off = src.filter(function(x){ return srcState(x) === 'off'; });
+  var allOk = isGood(me) && live.every(function(x){ return srcState(x) === 'ok'; });
+  if (allOk) return '<div class="r-pts quiet"><div class="pts-ok">'+ic('check')+'<span>' + (live.length ? 'Открывается из всех точек: ' : 'Открывается: ') +
+    [me].concat(live).map(function(x){ return esc(x.name) + (x.ms != null ? ' <span class="mono">'+x.ms+' мс</span>' : ''); }).join(' · ') +
+    (off.length ? ' · <span title="Агент не на связи или ещё не прислал результат">нет данных: ' + off.map(function(x){ return '«' + esc(x.name) + '»'; }).join(', ') + '</span>' : '') + '</span></div></div>';
+  var html = '<ul class="pts" aria-label="Проверка из разных точек"><li class="lk">Из точек:</li>' + chip(me) + src.map(chip).join('') + '</ul>';
+  if (t.cross) html += '<div class="cross '+(t.cross.kind === 'all' ? 'all' : 'some')+'">'+ic('tri')+'<span>'+esc(t.cross.text)+'</span></div>';
+  src.forEach(function(x){
+    if (srcState(x) !== 'bad' || !(x.layers || []).length) return;
+    var key = t.id + ':' + x.aid;
+    html += '<details class="pt-more" data-id="'+esc(key)+'"'+(openMore[key] ? ' open' : '')+'><summary>Разбор у «'+esc(x.name)+'»</summary>' +
+      chainHtml({layers: x.layers}) + (x.detail ? '<div class="r-detail mono" style="margin-top:6px">'+esc(x.detail)+'</div>' : '') + '</details>';
+  });
+  return '<div class="r-pts">' + html + '</div>';
+}
 function speed(k){ return k >= 1000 ? (k / 1000).toFixed(k >= 10000 ? 0 : 1).replace('.', ',') + ' Мбит/с' : k + ' кбит/с'; }
 function card(t){
   var g = isGood(t), p = isPend(t), b = !g && !p;
@@ -779,10 +864,11 @@ function card(t){
   var showHost = t.name !== t.host && t.name.indexOf(t.host) !== 0;
   var w = g ? (t.warn || []) : [];
   if (w.length) { col = 'warn'; ico = 'tri'; }
+  var srcBad = g && (t.sources || []).some(function(x){ return srcState(x) === 'bad'; });
   var tags = [];
   if (g && t.h3) tags.push('<span class="pill '+(t.h3 === 'ok' ? 'ok' : 'warn')+'">HTTP/3: '+(t.h3 === 'ok' ? 'проходит' : 'не проходит')+'</span>');
   if (g && t.kbps != null) tags.push('<span class="pill" title="Скорость загрузки первых 64 КБ страницы">≈ '+speed(t.kbps)+'</span>');
-  return '<article class="card res' + (b ? ' bad' : w.length ? ' warnc' : '') + '">' +
+  return '<article class="card res' + (b ? ' bad' : (w.length || srcBad) ? ' warnc' : '') + '">' +
     '<div class="r-id"><span class="st c-'+col+'">'+ic(ico)+'</span><div class="r-txt">' +
       '<div class="r-line"><span class="r-name'+(showHost ? '' : ' mono')+'">'+esc(t.name)+'</span>' + (showHost ? '<span class="r-host mono">'+esc(t.host)+'</span>' : '') + '</div>' +
       '<div class="r-status c-'+col+'">'+esc(lbl(t.status))+(w.length ? ', но есть ' + (w.length === 1 ? 'замечание' : 'замечания') : '')+'</div>' +
@@ -800,7 +886,7 @@ function card(t){
       '<button class="btn ghost icon" data-act="remove" data-id="'+esc(t.id)+'" aria-label="Удалить '+esc(t.host)+'">'+ic('trash')+'</button>' : '') +
     '</div>' + (b && (t.layers || []).length ? '<div class="r-full">' + chainHtml(t) +
       (t.detail ? '<details class="r-more" data-id="'+esc(t.id)+'"'+(openMore[t.id] ? ' open' : '')+'><summary>Технические подробности</summary><div class="mono">'+esc(t.detail)+'</div></details>' : '') +
-      '</div>' : '') + '</article>';
+      '</div>' : '') + pointsHtml(t) + '</article>';
 }
 var openMore = {};
 function emptyCard(){
@@ -815,12 +901,13 @@ function emptyCard(){
     '<div class="hint" id="addHint2" aria-live="polite"></div></div>';
 }
 function renderList(){
-  var u = user(), rank = function(t){ return isBad(t) ? 0 : isPend(t) ? 1 : 2; };
+  var srcBad = function(t){ return (t.sources || []).some(function(x){ return srcState(x) === 'bad'; }); };
+  var u = user(), rank = function(t){ return isBad(t) ? 0 : srcBad(t) ? 1 : isPend(t) ? 2 : 3; };
   var sorted = u.map(function(t, i){ return [t, i]; }).sort(function(a, b){
     return rank(a[0]) - rank(b[0]) || (rank(a[0]) === 0 ? a[0].since - b[0].since : 0) || a[1] - b[1];
   }).map(function(x){ return x[0]; });
   var minute = Math.floor(now() / 60000);
-  var sig = JSON.stringify([minute, admin(), S.settings.interval, sorted.map(function(t){ return [t.id, t.name, t.status, t.detail, t.ms, t.since, t.spark, t.diag_running, t.warn, t.h3, t.kbps && Math.round(Math.log(t.kbps) * 4), t.layers]; })]);
+  var sig = JSON.stringify([minute, admin(), S.settings.interval, sorted.map(function(t){ return [t.id, t.name, t.status, t.detail, t.ms, t.since, t.spark, t.diag_running, t.warn, t.h3, t.kbps && Math.round(Math.log(t.kbps) * 4), t.layers, t.cross, (t.sources || []).map(function(x){ return [x.name, x.online, x.status, x.ms && Math.round(x.ms / 50), x.detail, x.layers, x.mode]; })]; }), S.settings.site_name]);
   $('cntPill').textContent = u.length;
   var nb = u.filter(isBad).length;
   $('failPill').hidden = !nb; $('failPill').textContent = nb + ' ' + pl(nb,'сбой','сбоя','сбоев');
@@ -830,7 +917,7 @@ function renderList(){
   sigList = sig;
   $('list').innerHTML = u.length ? sorted.map(card).join('') : emptyCard();
   if (!$('list')._more) { $('list')._more = 1; $('list').addEventListener('toggle', function(e){
-    var d = e.target; if (d.classList && d.classList.contains('r-more')) openMore[d.dataset.id] = d.open; }, true); }
+    var d = e.target; if (d.classList && (d.classList.contains('r-more') || d.classList.contains('pt-more'))) openMore[d.dataset.id] = d.open; }, true); }
   if (!u.length && admin()) {
     $('addBtn2').onclick = function(){ addLinks($('addTa2'), $('addHint2')); };
     if (!wasEmpty) $('addTa2').focus();
@@ -893,7 +980,7 @@ function renderEvents(){
 function render(){
   $('main').classList.remove('dim'); $('stale').hidden = true;
   var s = S.settings;
-  $('hdrSub').textContent = 'Офисная сеть · проверка каждые ' + s.interval + ' с · тревога после ' + s.confirm + ' ' + gen(s.confirm) + ' подряд' + (S.version ? ' · v' + S.version : '');
+  $('hdrSub').textContent = 'Офисная сеть · проверка каждые ' + s.interval + ' с · тревога после ' + s.confirm + ' ' + gen(s.confirm) + ' подряд' + (S.agents && S.agents.length ? ' · агенты на связи: ' + S.agents.filter(function(a){ return a.online; }).length + ' из ' + S.agents.length : '') + (S.version ? ' · v' + S.version : '');
   renderAuth(); renderVerdict(); renderList(); renderCtl(); renderEvents(); renderFavicon(); renderNBanner();
 }
 function renderStale(){
@@ -1023,9 +1110,29 @@ var acked = ls.get('tspu.acked', []), notified = {}, prevAlerted = {}, unacked =
 var keyOf = function(t){ return t.id + '@' + t.since; };
 function saveAcked(){ acked = acked.slice(-300); ls.set('tspu.acked', acked); }
 
+/* тревожные «случаи»: ресурс у сервера и ресурс у агента с включённой тревогой */
+function alertItems(){
+  var out = [];
+  user().forEach(function(t){
+    if (t.alerted) out.push(t);
+    (t.sources || []).forEach(function(x){
+      if (x.alert && x.alerted && x.online) out.push({id: t.id + ':' + x.aid, tid: t.id, aid: x.aid, src: x.name, host: t.host, name: t.name,
+        status: x.status, detail: x.detail, since: x.since, fails: x.fails, layers: x.layers});
+    });
+  });
+  return out;
+}
+function itemGood(id){
+  var p = id.split(':'), t = findT(p[0]);
+  if (!t) return false;
+  if (p.length === 1) return isGood(t);
+  var x = (t.sources || []).filter(function(s){ return s.aid === p[1]; })[0];
+  return !!(x && x.status && GOOD[x.status]);
+}
+var at = function(t){ return t.src ? ' у «' + t.src + '»' : ''; };
 function handleAlerts(){
-  var u = user(), cur = {};
-  u.forEach(function(t){ if (t.alerted) cur[t.id] = t; });
+  var cur = {};
+  alertItems().forEach(function(t){ cur[t.id] = t; });
   unacked = Object.keys(cur).map(function(id){ return cur[id]; }).filter(function(t){ return acked.indexOf(keyOf(t)) < 0; });
   var fresh = unacked.filter(function(t){ return !notified[keyOf(t)]; });
   var s = S.settings;
@@ -1033,7 +1140,7 @@ function handleAlerts(){
     var sent = false;
     fresh.forEach(function(t){
       notified[keyOf(t)] = 1;
-      sent = notify('Недоступен: ' + t.host, lbl(t.status) + '. ' + (layerNames(t) ? 'Блокировки: ' + layerNames(t) + '. ' : '') + (t.detail || ''), true) || sent;
+      sent = notify('Недоступен' + at(t) + ': ' + t.host, lbl(t.status) + '. ' + (layerNames(t) ? 'Блокировки: ' + layerNames(t) + '. ' : '') + (t.detail || ''), true) || sent;
     });
     if (s.sound) alarmSound();
     var note = [];
@@ -1048,11 +1155,11 @@ function handleAlerts(){
   }
   Object.keys(prevAlerted).forEach(function(id){
     if (cur[id]) return;
-    var was = prevAlerted[id], t = findT(id);
-    if (t && isGood(t)) {
+    var was = prevAlerted[id];
+    if (itemGood(id)) {
       var d = dur(now() - was.since);
-      toast('Снова доступен: ' + was.host, 'Был недоступен ' + d);
-      notify('Снова доступен: ' + was.host, 'Был недоступен ' + d, false);
+      toast('Снова доступен' + at(was) + ': ' + was.host, 'Был недоступен ' + d);
+      notify('Снова доступен' + at(was) + ': ' + was.host, 'Был недоступен ' + d, false);
       if (s.sound) okSound();
     }
   });
@@ -1064,6 +1171,7 @@ function renderAlert(){
   $('alTitle').textContent = (n === 1 ? 'Недоступен ' : 'Недоступны ') + n + ' ' + pl(n,'ресурс','ресурса','ресурсов');
   $('alList').innerHTML = list.map(function(t){
     return '<li><div class="al-host mono">'+esc(t.host)+'</div>' + (t.name !== t.host ? '<div class="muted">'+esc(t.name)+'</div>' : '') +
+      (t.src ? '<div class="al-det">Точка проверки: <b>'+esc(t.src)+'</b></div>' : '') +
       '<div class="al-type">'+esc(lbl(t.status))+'</div>' + (layerNames(t) ? '<div class="al-det">Блокировки сейчас: <b>'+esc(layerNames(t))+'</b></div>' : '') + (t.detail ? '<div class="al-det mono">'+esc(t.detail)+'</div>' : '') +
       '<div class="al-meta">Недоступен с '+hms(t.since)+' · уже '+dur(now() - t.since)+' · '+t.fails+' '+pl(t.fails,'проверка','проверки','проверок')+' подряд</div></li>';
   }).join('');
@@ -1081,7 +1189,7 @@ function closeAlert(ack){
   if (lastFocus && lastFocus.focus) lastFocus.focus();
 }
 $('alOk').onclick = function(){ closeAlert(true); };
-$('alHist').onclick = function(){ var t = alertShown[0]; closeAlert(true); if (t) openHist(t.id); };
+$('alHist').onclick = function(){ var t = alertShown[0]; closeAlert(true); if (t) openHist(t.tid || t.id); };
 /* если всплывающий алерт выключен — тревога подтверждается любым действием на странице */
 document.addEventListener('pointerdown', function(){
   if (S && !S.settings.popup && unacked.length) { unacked.forEach(function(t){ acked.push(keyOf(t)); }); saveAcked(); unacked = []; }
@@ -1116,6 +1224,8 @@ function renderHist(h, t){
   var D = 86400000, tnow = h.now, from = h.from, to = h.to;
   var known = h.first_check ? Math.max(from, h.first_check) : tnow;
   var end = Math.min(to, tnow), elapsed = Math.max(0, end - known);
+  var all = h.incidents, multi = all.some(function(i){ return i.src; }) || (S.agents && S.agents.length);
+  h = Object.assign({}, h, {incidents: all.filter(function(i){ return !i.src; })});
   var down = 0;
   h.incidents.forEach(function(i){ var a = Math.max(i.start, known), b = Math.min(i.end || tnow, end); if (b > a) down += b - a; });
   var avail = elapsed > 0 ? (100 * (1 - down / elapsed)) : null;
@@ -1147,13 +1257,14 @@ function renderHist(h, t){
     '<div class="legend"><span><i style="background:var(--ok-bar)"></i>доступен</span><span><i style="background:var(--bad-solid)"></i>недоступен</span><span><i style="background:var(--neutral-bg)"></i>нет данных</span><span><i style="background:repeating-linear-gradient(135deg,var(--surface2) 0 3px,var(--border2) 3px 4px)"></i>ещё не наступило</span></div></div>';
 
   var fmt = function(ms){ return days > 1 ? ddmm(ms) + ' ' + hms(ms) : hms(ms); };
-  html += '<div><h3 class="sub">Сбои</h3>';
-  if (!h.incidents.length) html += '<div class="muted">За этот период сбоев не было.</div>';
-  else html += '<div class="tbl-wrap"><table><thead><tr><th>Начало</th><th>Конец</th><th>Длительность</th><th>Тип блокировки</th></tr></thead><tbody>' +
-    h.incidents.slice().reverse().map(function(i){
+  html += '<div><h3 class="sub">Сбои</h3>' + (multi ? '<div class="muted" style="font-size:13px;margin:-4px 0 8px">Шкала и доступность — по проверкам сервера («'+esc(h.site_name || 'Сервер')+'»); в таблице — сбои всех точек.</div>' : '');
+  if (!all.length) html += '<div class="muted">За этот период сбоев не было.</div>';
+  else html += '<div class="tbl-wrap"><table><thead><tr><th>Начало</th><th>Конец</th><th>Длительность</th>'+(multi ? '<th>Точка</th>' : '')+'<th>Тип блокировки</th></tr></thead><tbody>' +
+    all.slice().reverse().map(function(i){
       var note = i.alerted ? '' : '<div class="muted" style="font-size:12.5px">кратковременный: ' + i.checks + ' ' + pl(i.checks,'проверка','проверки','проверок') + ', тревога не поднималась</div>';
       return '<tr><td class="mono">'+fmt(i.start)+'</td><td class="mono'+(i.end ? '' : ' c-bad')+'">'+(i.end ? fmt(i.end) : 'продолжается')+'</td>' +
-        '<td class="mono">'+secDur((i.end || tnow) - i.start)+'</td><td>'+esc(i.label)+'<span class="code">'+esc(i.status)+'</span>'+note+'</td></tr>';
+        '<td class="mono">'+secDur((i.end || tnow) - i.start)+'</td>' + (multi ? '<td>'+esc(i.src ? i.src_name : (h.site_name || 'Сервер'))+'</td>' : '') +
+        '<td>'+esc(i.label)+'<span class="code">'+esc(i.status)+'</span>'+note+'</td></tr>';
     }).join('') + '</tbody></table></div>';
   html += '</div>';
   $('hBody').innerHTML = html;
@@ -1223,6 +1334,95 @@ $('hClose').onclick = closeHist;
 $('histScrim').addEventListener('click', function(e){ if (e.target === this) closeHist(); });
 
 /* ---------- настройки ---------- */
+/* ---------- агенты ---------- */
+var agTab = ls.get('tspu.agTab', 'docker'), agTimer = null, agLast = null;
+function monitorUrl(){ return location.origin + location.pathname.replace(/[^\/]*$/, '').replace(/\/$/, ''); }
+function agWhen(a){
+  if (a.online) return 'на связи';
+  if (!a.last_seen) return 'ещё не подключался';
+  return 'не на связи · последний раз ' + (sameDay(a.last_seen, now()) ? hms(a.last_seen) : ddmm(a.last_seen) + ' ' + hm(a.last_seen));
+}
+function loadAgents(){
+  return api('api/agents').then(function(r){ agLast = r; renderAgents(r); })
+    .catch(function(){ $('agList').innerHTML = '<div class="c-bad">Не удалось загрузить список агентов.</div>'; });
+}
+function renderAgents(r){
+  var list = r.agents || [];
+  if (!list.length) { $('agList').innerHTML = '<div class="muted" style="font-size:13.5px">Агентов пока нет.</div>'; return; }
+  $('agList').innerHTML = list.map(function(a){
+    var meta = [];
+    if (a.version) meta.push('версия ' + esc(a.version) + (r.version && a.version !== r.version ? ' <span class="c-warn">(у сервера ' + esc(r.version) + ' — обновите агента)</span>' : ''));
+    if (a.ip) meta.push('адрес ' + esc(a.ip));
+    if (a.mode === 'nonet') meta.push('<span class="c-net">у точки нет интернета</span>');
+    if (a.mode === 'whitelist') meta.push('<span class="c-warn">у точки режим белых списков</span>');
+    meta.push('добавлен ' + ddmm(a.created));
+    return '<div class="ag" data-id="'+esc(a.id)+'"><span class="ag-n">'+esc(a.name)+'</span>' +
+      '<span class="pill '+(a.online ? 'ok' : a.last_seen ? 'warn' : '')+'">'+esc(agWhen(a))+'</span>' +
+      '<div class="ag-a"><label title="Поднимать тревогу, когда ресурс не открывается у этой точки"><input type="checkbox" role="switch" data-ag="alert"'+(a.alert ? ' checked' : '')+'>Тревога по его сбоям</label>' +
+      '<button type="button" class="btn ghost" data-ag="rename">'+ic('pencil')+'Переименовать</button>' +
+      '<button type="button" class="btn ghost" data-ag="token">'+ic('key')+'Новый ключ</button>' +
+      '<button type="button" class="btn ghost" data-ag="remove">'+ic('trash')+'Удалить</button></div>' +
+      '<div class="ag-m">'+meta.join(' · ')+'</div></div>';
+  }).join('');
+}
+function agHow(tab, url, tok){
+  if (tab === 'win') return '<p>1. Скачайте <b>tspu-agent.exe</b> из <a href="https://github.com/vyalu/tspu-monitor/releases/latest" target="_blank" rel="noopener">последнего релиза</a> и положите в отдельную папку, например <span class="mono">C:\\tspu-agent</span>.</p>' +
+    '<p>2. Откройте командную строку <b>от имени администратора</b> в этой папке. Сначала разовая проверка, потом установка в автозапуск:</p>' +
+    '<pre>tspu-agent.exe --server ' + esc(url) + ' --token ' + esc(tok) + ' --once\ntspu-agent.exe --server ' + esc(url) + ' --token ' + esc(tok) + ' --install</pre>' +
+    '<p class="muted">Агент запустится сразу и будет стартовать вместе с Windows. Журнал — tspu-agent.log в той же папке. Windows может предупредить, что программа без подписи: «Подробнее» → «Выполнить в любом случае».</p>';
+  if (tab === 'py') return '<p>Нужен Python 3.10 или новее, сторонние библиотеки не нужны:</p>' +
+    '<pre>git clone https://github.com/vyalu/tspu-monitor.git\npython3 tspu-monitor/app/agent.py --server ' + esc(url) + ' --token ' + esc(tok) + '</pre>';
+  return '<p>На Linux-сервере в сети агента (нужны git и Docker):</p>' +
+    '<pre>git clone https://github.com/vyalu/tspu-monitor.git &amp;&amp; cd tspu-monitor\nprintf \'SERVER_URL=' + esc(url) + '\\nAGENT_TOKEN=' + esc(tok) + '\\n\' &gt; .env\nsudo docker compose -f docker-compose.agent.yml up -d --build</pre>' +
+    '<p class="muted">Проверить: <span class="mono">sudo docker logs tspu-agent</span> — должно быть «подключён к серверу».</p>';
+}
+function showToken(name, tok){
+  var url = monitorUrl(), box = $('agTok');
+  var draw = function(){
+    box.innerHTML = '<h4>Ключ агента «'+esc(name)+'» — показывается один раз, сохраните его</h4>' +
+      '<div class="key"><code id="agKey">'+esc(tok)+'</code><button type="button" class="btn sec" id="agCopy">'+ic('copy')+'Копировать</button></div>' +
+      '<div class="ag-tabs" role="group" aria-label="Где запускать агента">' +
+        [['docker','Linux (Docker)'],['win','Windows'],['py','Python']].map(function(x){ return '<button type="button" class="btn ghost" data-tab="'+x[0]+'" aria-pressed="'+(agTab === x[0])+'">'+x[1]+'</button>'; }).join('') + '</div>' +
+      agHow(agTab, url, tok) +
+      '<p class="muted">Адрес монитора взят из адресной строки: <span class="mono">'+esc(url)+'</span>. Если из сети агента монитор открывается по другому адресу (через VPN или внешний адрес), замените его в командах.</p>' +
+      '<div><button type="button" class="btn ghost" id="agTokClose">Скрыть ключ</button></div>';
+    box.querySelectorAll('[data-tab]').forEach(function(b){ b.onclick = function(){ agTab = b.dataset.tab; ls.set('tspu.agTab', agTab); draw(); }; });
+    $('agCopy').onclick = function(){
+      var done = function(){ $('agCopy').innerHTML = ic('check') + 'Скопировано'; };
+      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(tok).then(done);
+      else { var r = document.createRange(); r.selectNodeContents($('agKey')); var sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); try { document.execCommand('copy'); done(); } catch (e) {} }
+    };
+    $('agTokClose').onclick = function(){ box.hidden = true; box.innerHTML = ''; };
+  };
+  draw(); box.hidden = false; box.scrollIntoView({block: 'nearest'});
+}
+$('agAdd').onclick = function(){
+  var m = $('agMsg'), name = $('agName').value.trim();
+  if (!name) { m.className = 'form-msg c-bad'; m.textContent = 'Укажите название точки'; $('agName').focus(); return; }
+  $('agAdd').disabled = true;
+  api('api/agents/add', {name: name}).then(function(r){
+    $('agAdd').disabled = false; $('agName').value = ''; m.className = 'form-msg c-ok'; m.textContent = 'Агент добавлен. Установите его по инструкции выше.';
+    showToken(r.agent.name, r.token); loadAgents(); poll();
+  }).catch(function(e){ $('agAdd').disabled = false; m.className = 'form-msg c-bad'; m.textContent = e.message; });
+};
+$('agName').addEventListener('keydown', function(e){ if (e.key === 'Enter') { e.preventDefault(); $('agAdd').click(); } });
+$('agList').addEventListener('change', function(e){
+  var el = e.target; if (el.dataset.ag !== 'alert') return;
+  var id = el.closest('.ag').dataset.id;
+  api('api/agents/update', {id: id, alert: el.checked}).then(function(){ loadAgents(); poll(); });
+});
+$('agList').addEventListener('click', function(e){
+  var b = e.target.closest('button[data-ag]'); if (!b) return;
+  var id = b.closest('.ag').dataset.id, a = ((agLast && agLast.agents) || []).filter(function(x){ return x.id === id; })[0]; if (!a) return;
+  if (b.dataset.ag === 'rename') {
+    var n = prompt('Новое название точки', a.name);
+    if (n && n.trim()) api('api/agents/update', {id: id, name: n.trim()}).then(function(){ loadAgents(); poll(); });
+  }
+  if (b.dataset.ag === 'token' && confirm('Выдать агенту «' + a.name + '» новый ключ? Старый сразу перестанет работать — агента нужно будет перенастроить.'))
+    api('api/agents/token', {id: id}).then(function(r){ showToken(a.name, r.token); loadAgents(); });
+  if (b.dataset.ag === 'remove' && confirm('Удалить агента «' + a.name + '»? Его прежние сбои останутся в истории.'))
+    api('api/agents/remove', {id: id}).then(function(){ loadAgents(); poll(); });
+});
 function openSet(){
   var s = S ? S.settings : {interval:30, confirm:2, timeout:7, sound:true, popup:true, controls:true};
   $('fInterval').value = s.interval; $('fConfirm').value = s.confirm; $('fTimeout').value = s.timeout;
@@ -1230,12 +1430,15 @@ function openSet(){
   $('fGlobal').checked = s.diag_global !== false; $('fTrace').checked = s.diag_trace !== false;
   $('fQuic').checked = s.quic !== false; $('fEch').checked = s.ech !== false; $('fChanged').checked = s.changed !== false;
   $('fSlow').value = s.slow_kbps != null ? s.slow_kbps : 300;
+  $('fSite').value = s.site_name || 'Сервер';
+  $('agTok').hidden = true; $('agTok').innerHTML = ''; $('agMsg').textContent = ''; $('agAddIco').innerHTML = ic('plus');
+  loadAgents(); clearInterval(agTimer); agTimer = setInterval(loadAgents, 5000);
   renderNPill();
   $('aUser').value = (S && S.auth && S.auth.user) || ''; $('aOld').value = ''; $('aNew').value = ''; $('aNew2').value = '';
   $('aMsg').textContent = ''; $('aMsg').className = 'form-msg';
   $('setScrim').hidden = false; $('fInterval').focus();
 }
-var closeSet = function(){ $('setScrim').hidden = true; $('settingsBtn').focus(); };
+var closeSet = function(){ $('setScrim').hidden = true; clearInterval(agTimer); $('agTok').innerHTML = ''; $('settingsBtn').focus(); };
 $('settingsBtn').onclick = openSet;
 $('aSave').onclick = function(){
   var m = $('aMsg');
@@ -1257,7 +1460,8 @@ $('sSave').onclick = function(){
     interval: $('fInterval').value, confirm: $('fConfirm').value, timeout: $('fTimeout').value,
     sound: $('fSound').checked, popup: $('fPopup').checked, controls: $('fControls').checked,
     diag_global: $('fGlobal').checked, diag_trace: $('fTrace').checked,
-    quic: $('fQuic').checked, ech: $('fEch').checked, changed: $('fChanged').checked, slow_kbps: $('fSlow').value
+    quic: $('fQuic').checked, ech: $('fEch').checked, changed: $('fChanged').checked, slow_kbps: $('fSlow').value,
+    site_name: $('fSite').value.trim()
   }).then(function(){ closeSet(); sigList = ''; sigCtl = ''; poll(); });
 };
 

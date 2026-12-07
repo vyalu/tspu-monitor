@@ -1,0 +1,41 @@
+# Агент ТСПУ-монитора — точка проверки в другой сети (филиал, резервный канал, другой провайдер).
+#
+# 1. В мониторе: «Настройки» → «Агенты» → «Добавить агента», скопируйте ключ.
+# 2. Рядом с этим файлом создайте файл .env:
+#      SERVER_URL=http://адрес-монитора:8181
+#      AGENT_TOKEN=ta_...
+# 3. sudo docker compose -f docker-compose.agent.yml up -d --build
+#
+# Агент сам подключается к монитору; входящие порты в этой сети открывать не нужно.
+services:
+  tspu-agent:
+    build: .
+    image: tspu-monitor:latest
+    container_name: tspu-agent
+    restart: unless-stopped
+    command: ["python", "/app/agent.py"]
+    environment:
+      TZ: Europe/Moscow
+      SERVER_URL: ${SERVER_URL:?укажите SERVER_URL в файле .env}
+      AGENT_TOKEN: ${AGENT_TOKEN:?укажите AGENT_TOKEN в файле .env}
+      # Если у монитора HTTPS со своим сертификатом — положите файл УЦ рядом и раскомментируйте:
+      # AGENT_CA: /certs/ca.crt
+    # volumes:
+    #   - ./ca.crt:/certs/ca.crt:ro
+    # Проверка здоровья образа обращается к веб-интерфейсу сервера — у агента его нет
+    healthcheck:
+      disable: true
+    # Агенту не нужны никакие привилегии и запись на диск
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs:
+      - /tmp
+    # Проверки должны идти тем же путём, что и у сотрудников этой сети.
+    # Если здесь свой DNS-сервер, укажите его:
+    # dns:
+    #   - <адрес DNS-сервера>
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
