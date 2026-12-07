@@ -31,6 +31,24 @@ from concurrent.futures import ThreadPoolExecutor
 
 import server as S
 
+
+def _fix_console():
+    """Русский текст не должен ронять программу: при выводе в файл или конвейер Windows подставляет
+    кодировку вроде cp1252, в которой кириллицы нет. Пишем в UTF-8, в консоли — заменяем непечатаемое."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is None:
+                continue
+            if stream.isatty():
+                stream.reconfigure(errors="replace")
+            else:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
+_fix_console()
+
 CONF_NAME = "tspu-agent.json"
 LOG_NAME = "tspu-agent.log"
 TASK_NAME = "TSPU monitor agent"

@@ -3,6 +3,11 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии — [SemVer](https://semver.org/lang/ru/).
 Каждая версия отсюда автоматически публикуется как [релиз на GitHub](https://github.com/vyalu/tspu-monitor/releases).
 
+## [1.7.1] — 2026-12-07
+
+### Исправлено
+- Агент для Windows (`tspu-agent.exe`) падал, если его вывод перенаправлен в файл или в другую программу, а в системе не русская кодировка. Теперь вывод всегда в UTF-8. Из-за этой ошибки к версии 1.7.0 файл `tspu-agent.exe` не приложен — берите его из этой версии.
+
 ## [1.7.0] — 2026-12-07
 
 ### Добавлено
@@ -114,6 +119,7 @@
 - История за сутки и неделю, выгрузка CSV, диагностика при сбое (Globalping, сверка DNS, трассировка).
 - Вход администратора, просмотр без входа, Docker с ограниченными привилегиями.
 
+[1.7.1]: https://github.com/vyalu/tspu-monitor/releases/tag/v1.7.1
 [1.7.0]: https://github.com/vyalu/tspu-monitor/releases/tag/v1.7.0
 [1.6.0]: https://github.com/vyalu/tspu-monitor/releases/tag/v1.6.0
 [1.5.1]: https://github.com/vyalu/tspu-monitor/releases/tag/v1.5.1
