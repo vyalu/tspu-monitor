@@ -23,6 +23,7 @@ import os
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -120,18 +121,24 @@ class Link:
         self.token = token
         self.ctx = ssl.create_default_context(cafile=ca) if ca else ssl.create_default_context()
         self.last = 0.0
+        self.lock = threading.Lock()      # основной цикл и частая проверка шлют по очереди
+        self.cfg = None                   # последний список от сервера — общий для обоих циклов
 
     def sync(self, results):
-        wait = self.last + S.AGENT_MIN_SYNC + 0.2 - time.time()   # сервер принимает не чаще раза в 2 с
-        if wait > 0:
-            time.sleep(wait)
-        self.last = time.time()
-        body = json.dumps({"version": S.VERSION, "results": results}, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(self.url, data=body, method="POST", headers={
-            "Content-Type": "application/json", "X-Agent-Token": self.token,
-            "User-Agent": f"tspu-agent/{S.VERSION}"})
-        with urllib.request.urlopen(req, timeout=30, context=self.ctx) as r:
-            return json.load(r)
+        with self.lock:
+            wait = self.last + S.AGENT_MIN_SYNC + 0.2 - time.time()   # сервер принимает не чаще раза в 2 с
+            if wait > 0:
+                time.sleep(wait)
+            self.last = time.time()
+            body = json.dumps({"version": S.VERSION, "results": results}, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(self.url, data=body, method="POST", headers={
+                "Content-Type": "application/json", "X-Agent-Token": self.token,
+                "User-Agent": f"tspu-agent/{S.VERSION}"})
+            with urllib.request.urlopen(req, timeout=30, context=self.ctx) as r:
+                new = json.load(r)
+            if isinstance(new, dict) and new.get("ok"):
+                self.cfg = new
+            return new
 
 
 def build_targets(cfg):
@@ -141,23 +148,30 @@ def build_targets(cfg):
             continue
         p = S.parse_url(x.get("url"))
         if p and isinstance(x.get("id"), str):
-            out.append(dict(p, id=x["id"], group=x.get("group") or "user"))
+            every = x.get("every")
+            every = every if isinstance(every, int) and 5 <= every <= 60 else None
+            out.append(dict(p, id=x["id"], group=x.get("group") or "user", every=every))
     return out
 
 
-def run_cycle(pool, cfg, neutral):
-    """Одна проверка всех ресурсов. Возвращает (результаты для сервера, новые посторонние серверы для SNI)."""
-    targets = build_targets(cfg)
+def _item(t, r):
+    item = dict(id=t["id"], status=r["status"], detail=r.get("detail") or "", ms=r.get("ms"))
+    if r.get("layers") is not None:
+        item["layers"] = r["layers"]
+    return item
+
+
+def run_cycle(pool, cfg, neutral, include_fast=False):
+    """Одна проверка всех ресурсов, кроме тех, что на частой проверке (у них свой цикл).
+    Возвращает (результаты для сервера, новые посторонние серверы для SNI, проверенные ресурсы)."""
+    targets = [t for t in build_targets(cfg) if include_fast or not t["every"]]
     timeout = _num(cfg.get("timeout"), 2, 30, 7)
     opts = dict(cfg.get("opts") or {}, neutral=neutral)
     res = list(pool.map(lambda t: (t, S.check_full(t, timeout, opts)), targets))
     results = []
     new_neutral = []
     for t, r in res:
-        item = dict(id=t["id"], status=r["status"], detail=r.get("detail") or "", ms=r.get("ms"))
-        if r.get("layers") is not None:
-            item["layers"] = r["layers"]
-        results.append(item)
+        results.append(_item(t, r))
         if t["group"] != "user" and r["status"] in GOOD and r.get("ip"):
             new_neutral.append((r["ip"], t["group"]))
     new_neutral.sort(key=lambda x: x[1] != "foreign")
@@ -183,11 +197,61 @@ def _why(e):
     return f"нет связи с сервером ({e})"
 
 
+def fast_loop(link, neutral_ref):
+    """Частая проверка: ресурсы, которым сервер задал интервал (every), проверяются по своему расписанию.
+    Зависший замер не задерживает остальные; результаты уходят пачкой не чаще раза в 2 секунды."""
+    pool = ThreadPoolExecutor(max_workers=10)
+    nxt, inflight, queue, ql = {}, set(), [], threading.Lock()
+    last_flush = 0.0
+
+    def job(t, timeout, opts):
+        try:
+            r = S.check_full(t, timeout, opts)
+            with ql:
+                queue.append(_item(t, r))
+        except Exception as e:
+            log("ошибка частой проверки:", t["host"], e)
+        finally:
+            with ql:
+                inflight.discard(t["id"])
+    while True:
+        time.sleep(1)
+        try:
+            cfg = link.cfg
+            if not cfg or cfg.get("paused"):
+                continue
+            fast = [t for t in build_targets(cfg) if t["every"]]
+            timeout = _num(cfg.get("timeout"), 2, 30, 7)
+            opts = dict(cfg.get("opts") or {}, neutral=neutral_ref[0])
+            now = time.time()
+            for t in fast:
+                with ql:
+                    if t["id"] in inflight or now < nxt.get(t["id"], 0):
+                        continue
+                    inflight.add(t["id"])
+                nxt[t["id"]] = now + t["every"]
+                pool.submit(job, t, timeout, opts)
+            with ql:
+                batch = queue[:] if queue and now - last_flush >= S.AGENT_MIN_SYNC + 0.2 else []
+                del queue[:len(batch)]
+            if batch:
+                last_flush = now
+                try:
+                    link.sync(batch)
+                except Exception as e:
+                    log("частая проверка: не удалось отправить результаты —", _why(e))
+        except Exception as e:
+            log("ошибка цикла частой проверки:", e)
+
+
 def run(link, once=False):
     """Цикл агента: проверить → сразу отправить результаты и получить список на следующий раз → подождать.
     Результаты уходят сразу после проверки, а не через интервал — иначе сбой у агента опаздывал бы."""
     pool = ThreadPoolExecutor(max_workers=16)
     cfg, neutral, backoff, name, pending, targets = None, [], 5, None, [], []
+    neutral_ref = [neutral]
+    if not once:
+        threading.Thread(target=fast_loop, args=(link, neutral_ref), daemon=True).start()
     while True:
         t0 = time.time()
         if cfg is not None:
@@ -195,7 +259,8 @@ def run(link, once=False):
                 if cfg.get("paused"):
                     pending = []
                 else:
-                    pending, neutral, targets = run_cycle(pool, cfg, neutral)
+                    pending, neutral, targets = run_cycle(pool, cfg, neutral, include_fast=once)
+                    neutral_ref[0] = neutral
             except Exception as e:                        # одна неудачная проверка не должна останавливать агента
                 log("ошибка при проверке:", e)
                 pending = []
@@ -239,7 +304,7 @@ def run(link, once=False):
             print("Результаты отправлены на сервер.")
             return 0
         first = cfg is None
-        cfg = new
+        cfg = link.cfg or new
         if name != (cfg.get("agent") or {}).get("name"):
             name = (cfg.get("agent") or {}).get("name") or "?"
             log(f"подключён к серверу как «{name}», ресурсов для проверки: {len(cfg.get('targets') or [])}")

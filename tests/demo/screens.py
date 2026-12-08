@@ -48,7 +48,7 @@ async def checks(page, n=2):
 async def main():
     os.makedirs(OUT, exist_ok=True)
     async with async_playwright() as p:
-        b = await p.chromium.launch(**({"executable_path": CHROME} if CHROME else {}))
+        b = await p.chromium.launch(args=["--lang=ru-RU"], env={**os.environ, "LANG": "ru_RU.UTF-8", "LANGUAGE": "ru"}, **({"executable_path": CHROME} if CHROME else {}))
         ctx = await b.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=2, locale="ru-RU")
         page = await ctx.new_page()
         await page.add_init_script("try{localStorage.setItem('tspu.nbHidden','true')}catch(e){}")
@@ -61,6 +61,11 @@ async def main():
         await page.fill("#lUser", "admin")
         await page.fill("#lPass", "admin")
         await page.click("#lSubmit")
+        await page.wait_for_timeout(800)
+        # частая проверка у CRM — чтобы на главной была видна её метка
+        await page.click("button[data-act=boost] >> nth=0")
+        await page.click("#bEvery [data-v='10']")
+        await page.click("#bOk")
         await checks(page, 1)
         await shot(page, "dashboard")
 
@@ -73,11 +78,20 @@ async def main():
         await page.wait_for_timeout(400)
         await shot(page, "fail")
 
-        # 3. история и диагностика CRM
+        # 3. подробная история CRM: 6 часов, подсказка над сбоем и список проверок
         await page.click("button[data-act=hist] >> nth=0")
         await page.wait_for_timeout(600)
-        await page.click("#rWeek")
+        await page.click("#hRng [data-r='6h']")
         await page.wait_for_timeout(1500)
+        box = await page.query_selector(".tlx-plot")
+        bb = await box.bounding_box()
+        await page.mouse.click(bb["x"] + bb["width"] * 0.475, bb["y"] + 12)
+        await page.wait_for_timeout(1500)
+        await page.evaluate("document.querySelector('.tlx-box').scrollIntoView()")
+        await page.wait_for_timeout(300)
+        sel = await (await page.query_selector(".tlx-sel")).bounding_box()   # навести на выбранный отрезок
+        await page.mouse.move(sel["x"] + sel["width"] / 2, sel["y"] + 15)
+        await page.wait_for_timeout(400)
         await shot(page, "history")
         await page.click("#hClose")
 

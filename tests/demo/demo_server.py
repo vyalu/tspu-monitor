@@ -105,6 +105,7 @@ def fake_check(t, timeout, opts=None):
         return dict(status="OK", detail="TCP-соединение установлено", ms=jitter(BASE.get(host, 50)))
     r = dict(status="OK", detail="", ms=jitter(BASE.get(host, 300)), kbps=jitter(8000), warn=[])
     if host == "push.example-cloud.com":
+        r.update(status="OK_SMALL", detail="ответ 1 КБ — обрыв после 16–20 КБ на нём не проявится; для такой проверки укажите адрес файла побольше")
         r.update(h3="fail", warn=[dict(code="QUIC", text="HTTP/3 (QUIC, UDP 443) не проходит: браузер откатится "
                                                         "на обычное соединение, первая загрузка может тормозить")])
     elif host == "crm.example.ru":
@@ -148,6 +149,16 @@ server.MIN_CYCLE = 1          # демо: проверки по кнопке б�
 server.socket.getaddrinfo = lambda *a, **k: [(2, 1, 6, "", ("203.0.113.20", 443))]
 
 
+DETAIL = {
+    "SNI_BLOCK": "TLS-рукопожатие с этим именем сбрасывается сразу после ClientHello (RST) — блокировка по имени сайта",
+    "IP_BLOCK": "203.0.113.30: таймаут TCP-соединения",
+    "STALL": "соединение установлено, но ответ оборвался после 16 КБ — похоже на ограничение «16–20 КБ»",
+}
+
+
+DEMO_AGENTS = ("Филиал Север", "Резервный канал")
+
+
 def seed(mon):
     now = server.now_ms()
     mon.settings.update(interval=30, confirm=2, timeout=7, controls=True)
@@ -159,7 +170,7 @@ def seed(mon):
         BASE[t["host"]] = base
         added.append((t, base))
 
-    # история проверок за 7 дней: каждые 5 минут, с выдуманными сбоями
+    # история проверок за 7 дней: каждые 5 минут, за последние 6 часов — каждые 30 секунд, с выдуманными сбоями
     outages = {  # host: [(начало, длительность) в минутах назад]
         "crm.example.ru": [(60 * 24 * 2 + 300, 34), (60 * 24 * 5 + 130, 18), (190, 22)],
         "push.example-cloud.com": [(60 * 24 + 420, 55), (60 * 24 * 4 + 600, 41), (100, 6)],
@@ -171,15 +182,15 @@ def seed(mon):
             a = now - start * 60_000
             incidents.append((t["id"], a, a + dur * 60_000, "IP_BLOCK" if t["host"] != "crm.example.ru" else "SNI_BLOCK",
                               "демо-данные", dur >= 10))
-        for k in range(0, 7 * 24 * 12):
-            ts = now - k * 5 * 60_000
+        for ts in list(range(now - 7 * 86400_000, now - 6 * 3600_000, 5 * 60_000)) + list(range(now - 6 * 3600_000, now - 20_000, 30_000)):
             down = any(now - s * 60_000 <= ts < now - (s - d) * 60_000 for s, d in outages.get(t["host"], []))
             if down:
-                rows.append((t["id"], ts, "SNI_BLOCK" if t["host"] == "crm.example.ru" else "IP_BLOCK", None))
+                st = "SNI_BLOCK" if t["host"] == "crm.example.ru" else "IP_BLOCK"
+                rows.append((t["id"], ts, st, None, DETAIL[st]))
             else:
-                wave = 1 + 0.12 * ((k // 9) % 5)
-                rows.append((t["id"], ts, "OK", int(base * wave * random.uniform(0.85, 1.15))))
-    mon._db("INSERT INTO checks(tid,t,status,ms) VALUES(?,?,?,?)", rows, many=True)
+                wave = 1 + 0.12 * (((now - ts) // 2_700_000) % 5)
+                rows.append((t["id"], ts, "OK", int(base * wave * random.uniform(0.85, 1.15)), None))
+    mon._db("INSERT INTO checks(tid,t,status,ms,detail) VALUES(?,?,?,?,?)", rows, many=True)
     for tid, a, b, st, det, alerted in incidents:
         if alerted:
             mon._db("INSERT INTO incidents(tid,start,end,status,detail) VALUES(?,?,?,?,?)", (tid, a, b, st, det))
@@ -209,13 +220,28 @@ def seed(mon):
 
     # Агенты — выдуманные точки проверки. Результаты им подставляет agent_feeder()
     mon.settings["site_name"] = "Главный офис"
-    for name in ("Филиал Север", "Резервный канал"):
+    for name in DEMO_AGENTS:
         mon.add_agent(name)
     north = mon.agents[0]
     mail = next(t for t, _ in added if t["host"] == "mail.example.ru")
     a = now - (60 * 24 + 200) * 60_000
     mon._db("INSERT INTO incidents(tid,start,end,status,detail,src) VALUES(?,?,?,?,?,?)",
             (mail["id"], a, a + 14 * 60_000, "IP_BLOCK", "демо-данные", north["id"]))
+    # история агентов за сутки, раз в минуту: у «Филиала Север» вчера не открывалась почта,
+    # у «Резервного канала» час назад push-сервер то открывался, то обрывался
+    push = next(t for t, _ in added if t["host"] == "push.example-cloud.com")
+    rows = []
+    for i, ag in enumerate(mon.agents):
+        for t, base in added:
+            for ts in range(now - 86400_000, now - 20_000, 60_000):
+                st = "OK"
+                if i == 0 and t is mail and a <= ts < a + 14 * 60_000:
+                    st = "IP_BLOCK"
+                elif i == 1 and t is push and now - 75 * 60_000 <= ts < now - 63 * 60_000 and (ts // 60_000) % 3:
+                    st = "STALL"
+                ms = int(base * (1.25 + 0.3 * i) * random.uniform(0.85, 1.2)) if st == "OK" else None
+                rows.append((t["id"], ts, st, ms, ag["id"], DETAIL.get(st)))
+    mon._db("INSERT INTO checks(tid,t,status,ms,src,detail) VALUES(?,?,?,?,?,?)", rows, many=True)
     mon._db("DELETE FROM events WHERE text LIKE '%агент%'")
     mon.auth["default"] = False
     mon.save()
@@ -231,7 +257,7 @@ def agent_feeder(mon):
                  dict(code="HTTP", state="skip", text="не дошло: проверка остановилась раньше")]
     while True:
         sc = scenario()
-        for i, a in enumerate(list(mon.agents)):
+        for i, a in enumerate([x for x in mon.agents if x["name"] in DEMO_AGENTS]):   # добавленные вручную молчат
             res = []
             for t in mon.active():
                 if t["group"] != "user":
@@ -252,6 +278,7 @@ def main():
     server.MON = mon = server.Monitor()
     seed(mon)
     threading.Thread(target=mon.loop, daemon=True).start()
+    threading.Thread(target=mon.boost_loop, daemon=True).start()
     threading.Thread(target=agent_feeder, args=(mon,), daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", port), server.Handler)
     srv.daemon_threads = True

@@ -79,6 +79,13 @@ AGENT_MIN_SYNC = 2          # агент может присылать резу�
 AGENT_MAX_RESULTS = 400
 AGENT_NAME_MAX = 40
 AGENT_MAX_COUNT = 50
+# Частая проверка отдельных ресурсов
+BOOST_MAX = 5               # одновременно не больше 5 ресурсов — чтобы не долбить чужие серверы
+BOOST_EVERY = (5, 10, 15, 30)
+BOOST_MINUTES = (15, 60, 240, 1440)
+# Подробная история: окно и шаг шкалы (с)
+RANGES = {"hour": (3600, 15), "6h": (6 * 3600, 90), "day": (86400, 300), "week": (7 * 86400, 1800)}
+RAW_MAX_SPAN = 2 * 3600_000  # список отдельных замеров — не больше чем за 2 часа
 
 # Контрольные сайты: разные компании и разные сети (AS), чтобы сбой одного не путал вывод.
 # Российские — те, что обычно попадают в белые списки; зарубежные — те, что в обычное время
@@ -1128,6 +1135,9 @@ class Monitor:
         for tbl in ("checks", "incidents"):
             if "src" not in [r[1] for r in self.db.execute(f"PRAGMA table_info({tbl})")]:
                 self.db.execute(f"ALTER TABLE {tbl} ADD COLUMN src TEXT")
+        # detail — текст ошибки, только у неудачных замеров (для подробной истории)
+        if "detail" not in [r[1] for r in self.db.execute("PRAGMA table_info(checks)")]:
+            self.db.execute("ALTER TABLE checks ADD COLUMN detail TEXT")
         self.db.commit()
         self.settings = dict(interval=30, confirm=2, timeout=7, sound=True, popup=True, controls=True,
                              diag_trace=True, diag_global=True,
@@ -1156,7 +1166,8 @@ class Monitor:
     def _target(self, tid, group, name, p):
         return dict(p, id=tid, group=group, name=name, status=PENDING, detail="", ms=None,
                     since=now_ms(), fails=0, alerted=False, down_since=None, incident=None,
-                    warn=[], wseen={}, h3=None, kbps=None, base=None, cand=0, ip=None, layers=[])
+                    warn=[], wseen={}, h3=None, kbps=None, base=None, cand=0, ip=None, layers=[],
+                    boost=None, boost_next=0)
 
     def active(self):
         return self.user + (self.ctl if self.settings["controls"] else [])
@@ -1248,7 +1259,9 @@ class Monitor:
         s = self.settings
         return dict(ok=True, agent=dict(id=a["id"], name=a["name"]), interval=s["interval"], timeout=s["timeout"],
                     opts=dict(quic=s["quic"], ech=s["ech"]), paused=not self.running,
-                    targets=[dict(id=t["id"], url=t["url"], group=t["group"]) for t in self.active()] if self.running else [])
+                    targets=[dict(id=t["id"], url=t["url"], group=t["group"],
+                                  **({"every": t["boost"]["every"]} if t.get("boost") else {}))
+                             for t in self.active()] if self.running else [])
 
     def agent_sync(self, a, data, ip):
         """Агент прислал результаты прошлого цикла — применяем и отдаём список на следующий."""
@@ -1292,7 +1305,7 @@ class Monitor:
             else:
                 lay = st["layers"] if r["status"] == prev_status else []
             st.update(status=r["status"], detail=r["detail"], ms=r["ms"], layers=lay, t=t_now)
-            rows.append((tid, t_now, r["status"], r["ms"], a["id"]))
+            rows.append((tid, t_now, r["status"], r["ms"], a["id"], None if good else r["detail"][:300]))
             if t["group"] != "user":
                 continue
             if not good and st["incident"] and r["status"] != prev_status:
@@ -1322,7 +1335,7 @@ class Monitor:
                     log("СБОЙ У АГЕНТА", name, t["host"], LABELS[st["status"]])
         self._update_agent_mode(a, t_now)
         if rows:
-            self._db("INSERT INTO checks(tid,t,status,ms,src) VALUES(?,?,?,?,?)", rows, many=True)
+            self._db("INSERT INTO checks(tid,t,status,ms,src,detail) VALUES(?,?,?,?,?,?)", rows, many=True)
 
     def _update_agent_mode(self, a, t_now):
         g = {}
@@ -1424,6 +1437,9 @@ class Monitor:
             p = parse_url(it.get("url"))
             if p:
                 self.user.append(self._target(it["id"], "user", it.get("name") or self._default_name(p), p))
+                b = it.get("boost")
+                if isinstance(b, dict) and b.get("every") in BOOST_EVERY and isinstance(b.get("until"), int) and b["until"] > now_ms():
+                    self.user[-1]["boost"] = dict(every=b["every"], until=b["until"])
         for a in d.get("agents", []):
             if isinstance(a, dict) and all(isinstance(a.get(k), str) and a.get(k) for k in ("id", "name", "hash")):
                 self.agents.append(self._agent(a["id"], a["name"], a["hash"], bool(a.get("alert")), a.get("created")))
@@ -1444,7 +1460,8 @@ class Monitor:
 
     def save(self):
         d = dict(settings=self.settings, running=self.running, auth=self.auth,
-                 targets=[dict(id=t["id"], name=t["name"], url=t["url"]) for t in self.user],
+                 targets=[dict(id=t["id"], name=t["name"], url=t["url"], **({"boost": t["boost"]} if t["boost"] else {}))
+                          for t in self.user],
                  agents=[dict(id=a["id"], name=a["name"], hash=a["hash"], alert=a["alert"], created=a["created"])
                          for a in self.agents])
         tmp = self.cfg_path + ".tmp"
@@ -1524,7 +1541,7 @@ class Monitor:
                 continue
             self.cycle_start = time.time()
             with self.lock:
-                snap = [dict(t) for t in self.active()]
+                snap = [dict(t) for t in self.active() if not t.get("boost")]   # частые — в boost_loop
                 timeout = self.settings["timeout"]
                 # посторонние серверы для проверки SNI — рабочие контрольные, сначала зарубежные
                 neutral = [(t["ip"], g) for g in ("foreign", "ru") for t in self.ctl
@@ -1552,6 +1569,83 @@ class Monitor:
             # кнопка «Проверить сейчас» будит цикл, но не чаще раза в MIN_CYCLE секунд (её может нажать любой зритель)
             time.sleep(max(0.0, self.cycle_start + min(MIN_CYCLE, interval) - time.time()))
             self.wake.clear()
+
+    # --- частая проверка
+    def _neutral_opts(self):
+        neutral = [(t["ip"], g) for g in ("foreign", "ru") for t in self.ctl
+                   if t["group"] == g and t["status"] in GOOD and t.get("ip")][:6]
+        return dict(quic=self.settings["quic"], ech=self.settings["ech"], neutral=neutral)
+
+    def set_boost(self, tid, every, minutes):
+        """Включить частую проверку ресурса. → (ок, текст ошибки)."""
+        if every not in BOOST_EVERY or minutes not in BOOST_MINUTES:
+            return False, "Недопустимый интервал или длительность"
+        with self.lock:
+            t = self.find(tid)
+            if not t or t["group"] != "user":
+                return False, "Ресурс не найден"
+            if every >= self.settings["interval"]:
+                return False, f"Обычная проверка и так идёт каждые {self.settings['interval']} с — частая должна быть чаще"
+            busy = [x for x in self.user if x.get("boost") and x["id"] != tid]
+            if len(busy) >= BOOST_MAX:
+                return False, f"Частая проверка уже включена у {BOOST_MAX} ресурсов — это предел, чтобы не перегружать сайты"
+            until = now_ms() + minutes * 60_000
+            t["boost"] = dict(every=every, until=until)
+            t["boost_next"] = 0
+            self.save()
+        u = dt.datetime.fromtimestamp(until / 1000)
+        self.event("info", t["host"], f"частая проверка: каждые {every} с до {u:%H:%M}"
+                                      + (" завтра" if u.date() != dt.date.today() else ""))
+        return True, ""
+
+    def clear_boost(self, tid, reason="выключена"):
+        with self.lock:
+            t = self.find(tid)
+            if not t or not t.get("boost"):
+                return False
+            t["boost"] = None
+            self.save()
+        self.event("info", t["host"], f"частая проверка {reason}")
+        return True
+
+    def boost_loop(self):
+        """Ресурсы на частой проверке проверяются по своему расписанию, независимо от основного цикла.
+        Если прошлая проверка ещё идёт (сайт завис), следующая не запускается — не копим зависшие соединения."""
+        pool = ThreadPoolExecutor(max_workers=BOOST_MAX * 2)
+        inflight, il = set(), threading.Lock()
+
+        def job(t, timeout, opts):
+            try:
+                self.apply([(t["id"], check_full(t, timeout, opts))])
+            except Exception as e:
+                log("ошибка частой проверки:", t["host"], e)
+            finally:
+                with il:
+                    inflight.discard(t["id"])
+        while True:
+            time.sleep(1)
+            try:
+                expired = []
+                due = []
+                with self.lock:
+                    for t in self.user:
+                        b = t.get("boost")
+                        if b and b["until"] <= now_ms():
+                            expired.append(t["id"])
+                        elif b and self.running and time.time() >= t["boost_next"]:
+                            with il:
+                                if t["id"] in inflight:
+                                    continue
+                                inflight.add(t["id"])
+                            t["boost_next"] = time.time() + b["every"]
+                            due.append(dict(t))
+                    timeout, opts = self.settings["timeout"], self._neutral_opts()
+                for tid in expired:
+                    self.clear_boost(tid, "закончилась")
+                for t in due:
+                    pool.submit(job, t, timeout, opts)
+            except Exception as e:
+                log("ошибка цикла частой проверки:", e)
 
     def apply(self, results):
         t_now = now_ms()
@@ -1581,7 +1675,7 @@ class Monitor:
                 blocks = [x.get("bname") or x["code"] for x in t["layers"] if x["state"] == "block"]
                 if t["group"] == "user" and t["alerted"] and not good and blocks and blocks != prev_blocks:
                     self.event("bad", t["host"], "блокировки сейчас: " + ", ".join(LAYER_NAMES.get(c, c) for c in blocks), t_now)
-                rows.append((tid, t_now, r["status"], r["ms"]))
+                rows.append((tid, t_now, r["status"], r["ms"], None if good else (r["detail"] or "")[:300]))
                 if t["group"] == "user":
                     self._warnings(t, r, good, confirm, t_now)
 
@@ -1613,7 +1707,7 @@ class Monitor:
             self.checked_at = t_now
             self._update_mode(t_now)
         if rows:
-            self._db("INSERT INTO checks(tid,t,status,ms) VALUES(?,?,?,?)", rows, many=True)
+            self._db("INSERT INTO checks(tid,t,status,ms,detail) VALUES(?,?,?,?,?)", rows, many=True)
 
     def _warnings(self, t, r, good, confirm, t_now):
         """Предупреждения по рабочему сайту: показываем после `confirm` проверок подряд, пишем в журнал."""
@@ -1834,6 +1928,7 @@ class Monitor:
                                     detail=t["detail"], ms=t["ms"], since=t["since"], fails=t["fails"],
                                     alerted=t["alerted"], diag_running=t["id"] in self.diag_running,
                                     warn=t["warn"], h3=t["h3"], kbps=t["kbps"], layers=self._layers_out(t),
+                                    boost=t.get("boost"),
                                     excluded=t["group"] != "user" and self._excluded(t),
                                     spark=self.spark(t["id"], t_now) if t["group"] == "user" else []))
                 if t["group"] == "user" and self.agents:
@@ -1849,12 +1944,82 @@ class Monitor:
         st["events"] = [dict(t=t, kind=k, host=h, text=x) for t, k, h, x in ev]
         return st
 
-    def history(self, tid, rng):
+    @staticmethod
+    def window(rng):
+        """Окно периода: час и 6 часов — скользящие до текущего момента, сутки и неделя — по календарю.
+        → (начало, конец, шаг шкалы), всё в мс."""
+        span, step = RANGES.get(rng, RANGES["day"])
+        step *= 1000
+        if rng in ("hour", "6h"):
+            b = (now_ms() // step + 1) * step
+            return b - span * 1000, b, step
         now = dt.datetime.now()
         midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
         start = midnight - dt.timedelta(days=6 if rng == "week" else 0)
         end = midnight + dt.timedelta(days=1)
-        a, b = int(start.timestamp() * 1000), int(end.timestamp() * 1000)
+        return int(start.timestamp() * 1000), int(end.timestamp() * 1000), step
+
+    def _src_names(self):
+        names = {x["id"]: x["name"] for x in self.agents}
+        return lambda src: self.settings["site_name"] if not src else names.get(src, "удалённая точка")
+
+    def timeline(self, tid, rng):
+        """Шкала для подробной истории: по каждой точке (сервер и агенты) и каждому отрезку —
+        [проверок, из них неудачных, частый тип сбоя, средний отклик, наибольший отклик] или None."""
+        a, b, step = self.window(rng)
+        nb = (b - a) // step
+        with self.db_lock:
+            rows = self.db.execute("SELECT t, status, ms, src FROM checks WHERE tid=? AND t>=? AND t<?",
+                                   (tid, a, b)).fetchall()
+            first = self.db.execute("SELECT MIN(t) FROM checks WHERE tid=?", (tid,)).fetchone()[0]
+            # последняя проверка перед окном — чтобы начало шкалы не выглядело «нет данных»
+            prev = {src or "": [t, st, ms] for src, t, st, ms in self.db.execute(
+                "SELECT src, MAX(t), status, ms FROM checks WHERE tid=? AND t>=? AND t<? GROUP BY src",
+                (tid, a - 3600_000, a))}
+        acc = {}
+        for t, st, ms, src in rows:
+            k = src or ""
+            arr = acc.setdefault(k, [None] * nb)
+            i = (t - a) // step
+            if not 0 <= i < nb:
+                continue
+            c = arr[i] or [0, 0, {}, 0, 0, 0]          # n, плохих, типы сбоев, сумма мс, число мс, макс мс
+            arr[i] = c
+            c[0] += 1
+            if st in GOOD:
+                if ms is not None:
+                    c[3] += ms
+                    c[4] += 1
+                    c[5] = max(c[5], ms)
+            else:
+                c[1] += 1
+                c[2][st] = c[2].get(st, 0) + 1
+        name = self._src_names()
+        order = [""] + [x["id"] for x in self.agents]
+        keys = [k for k in order if k in acc or k == ""] + sorted(k for k in acc if k not in order)
+        out = []
+        for k in keys:
+            arr = acc.get(k, [None] * nb)
+            out.append(dict(src=k or None, name=name(k), prev=prev.get(k), b=[
+                None if c is None else [c[0], c[1], max(c[2], key=c[2].get) if c[2] else None,
+                                        round(c[3] / c[4]) if c[4] else None, c[5] if c[4] else None]
+                for c in arr]))
+        return {"from": a, "to": b, "step": step, "now": now_ms(), "first_check": first, "points": out,
+                "labels": {k: v for k, v in LABELS.items() if k != PENDING}}
+
+    def raw_checks(self, tid, a, b):
+        """Отдельные замеры за короткий промежуток — для «что было в 12:47»."""
+        b = min(b, a + RAW_MAX_SPAN)
+        with self.db_lock:
+            rows = self.db.execute("SELECT t, status, ms, src, detail FROM checks WHERE tid=? AND t>=? AND t<? "
+                                   "ORDER BY t LIMIT 5000", (tid, a, b)).fetchall()
+        name = self._src_names()
+        return {"from": a, "to": b, "site_name": self.settings["site_name"], "keep_days": KEEP_DAYS, "checks": [
+            dict(t=t, src=src, name=name(src), status=st, label=LABELS.get(st, st), ms=ms, detail=d or "")
+            for t, st, ms, src, d in rows]}
+
+    def history(self, tid, rng):
+        a, b, _ = self.window(rng)
         with self.db_lock:
             rows = self.db.execute(
                 "SELECT start, end, status, detail, src FROM incidents WHERE tid=? AND start<? AND (end IS NULL OR end>?) ORDER BY start",
@@ -1863,7 +2028,7 @@ class Monitor:
             checks = self.db.execute("SELECT t, status, src FROM checks WHERE tid=? AND t>=? AND t<? ORDER BY t",
                                      (tid, a, b)).fetchall()
         names = {x["id"]: x["name"] for x in self.agents}
-        src_name = lambda src: "" if not src else names.get(src, "удалённая точка")
+        src_name = lambda src: "" if not src else names.get(src, "удалённая точка")  # noqa: E731
         incidents = [dict(start=s, end=e, status=st, label=LABELS.get(st, st), detail=d or "", alerted=True, checks=None,
                           src=src, src_name=src_name(src))
                      for s, e, st, d, src in rows]
@@ -1949,6 +2114,10 @@ class Monitor:
                 if k in d:
                     s[k] = bool(d[k])
             self.save()
+            # частая проверка, которая теперь не чаще обычной, теряет смысл
+            slow = [t["id"] for t in self.user if t.get("boost") and t["boost"]["every"] >= s["interval"]]
+        for tid in slow:
+            self.clear_boost(tid, "выключена: обычная проверка теперь не реже")
         self.wake.set()
 
     def toggle(self):
@@ -2033,12 +2202,16 @@ class Handler(BaseHTTPRequestHandler):
             u = self._user()
             st["auth"] = dict(user=u, default_password=bool(u and MON.auth.get("default")))
             return self._send(200, st)
-        if path in ("/api/history", "/api/history.csv"):
+        if path in ("/api/history", "/api/history.csv", "/api/timeline"):
             tid = (q.get("id") or [""])[0]
             rng = (q.get("range") or ["day"])[0]
+            if rng not in RANGES:              # период попадает в имя файла в заголовке — только из списка
+                rng = "day"
             t = MON.find(tid)
             if not t:
                 return self._send(404, {"error": "not found"})
+            if path == "/api/timeline":
+                return self._send(200, MON.timeline(tid, rng))
             h = MON.history(tid, rng)
             if path.endswith(".csv"):
                 buf = io.StringIO()
@@ -2054,6 +2227,28 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, "﻿" + buf.getvalue(), "text/csv; charset=utf-8",
                                   {"Content-Disposition": f'attachment; filename="{fn}"'})
             return self._send(200, h)
+        if path in ("/api/checks", "/api/checks.csv"):
+            tid = (q.get("id") or [""])[0]
+            t = MON.find(tid)
+            try:
+                a, b = int((q.get("from") or [""])[0]), int((q.get("to") or [""])[0])
+            except ValueError:
+                return self._send(400, {"error": "from/to"})
+            if not t or b <= a:
+                return self._send(404 if not t else 400, {"error": "not found" if not t else "from/to"})
+            r = MON.raw_checks(tid, a, b)
+            if path.endswith(".csv"):
+                buf = io.StringIO()
+                w = csv.writer(buf, delimiter=";")
+                w.writerow(["ресурс", "точка", "время", "результат", "код", "отклик, мс", "подробности"])
+                for c in r["checks"]:
+                    w.writerow([t["host"], c["name"], dt.datetime.fromtimestamp(c["t"] / 1000).strftime("%d.%m.%Y %H:%M:%S"),
+                                "работает" if c["status"] in GOOD else c["label"], c["status"],
+                                "" if c["ms"] is None else c["ms"], c["detail"]])
+                fn = f"checks_{t['host']}_{dt.datetime.fromtimestamp(a / 1000):%Y%m%d-%H%M}.csv"
+                return self._send(200, "\ufeff" + buf.getvalue(), "text/csv; charset=utf-8",
+                                  {"Content-Disposition": f'attachment; filename="{fn}"'})
+            return self._send(200, r)
         if path == "/api/diag":
             tid = (q.get("id") or [""])[0]
             if not MON.find(tid):
@@ -2183,6 +2378,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             MON.set_settings(data)
             return self._send(200, {"ok": True, "settings": MON.settings})
+        if path == "/api/boost":
+            tid = str(data.get("id", ""))
+            if data.get("off"):
+                return self._send(200, {"ok": MON.clear_boost(tid)})
+            try:
+                every, minutes = int(data.get("every")), int(data.get("minutes"))
+            except (TypeError, ValueError):
+                return self._send(400, {"error": "Недопустимый интервал или длительность"})
+            ok, err = MON.set_boost(tid, every, minutes)
+            return self._send(200 if ok else 400, {"ok": ok, "error": err} if not ok else {"ok": True})
         if path == "/api/agents/add":
             if len(MON.agents) >= AGENT_MAX_COUNT:
                 return self._send(400, {"error": f"Не больше {AGENT_MAX_COUNT} агентов"})
@@ -2206,6 +2411,7 @@ def main():
     global MON
     MON = Monitor()
     threading.Thread(target=MON.loop, daemon=True).start()
+    threading.Thread(target=MON.boost_loop, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     srv.daemon_threads = True
     log(f"ТСПУ-монитор v{VERSION} запущен: http://0.0.0.0:{PORT}  (данные: {DATA_DIR}, пароль: {'да' if AUTH else 'нет'})")
