@@ -1247,8 +1247,8 @@ class Monitor:
         """Что агент должен проверять. Никаких других команд сервер агенту не даёт."""
         s = self.settings
         return dict(ok=True, agent=dict(id=a["id"], name=a["name"]), interval=s["interval"], timeout=s["timeout"],
-                    opts=dict(quic=s["quic"], ech=s["ech"]),
-                    targets=[dict(id=t["id"], url=t["url"], group=t["group"]) for t in self.active()])
+                    opts=dict(quic=s["quic"], ech=s["ech"]), paused=not self.running,
+                    targets=[dict(id=t["id"], url=t["url"], group=t["group"]) for t in self.active()] if self.running else [])
 
     def agent_sync(self, a, data, ip):
         """Агент прислал результаты прошлого цикла — применяем и отдаём список на следующий."""
@@ -1382,8 +1382,11 @@ class Monitor:
         if not ok:
             return dict(kind="all", text=f"Не открывается ни из одной точки ({len(pts)}) — похоже на сбой самого сайта "
                                          "или блокировку везде")
-        return dict(kind="some", text=f"Не открывается: {q(bad)}. Работает: {q(ok)} — значит, дело в канале "
-                                      f"{'этой точки' if len(bad) == 1 else 'этих точек'}, а не в самом сайте")
+        one = len(bad) == 1
+        return dict(kind="some", text=f"Не открывается: {q(bad)}. Работает: {q(ok)} — сам сайт жив, дело в пути "
+                                      f"от {'этой точки' if one else 'этих точек'}: у {'её' if one else 'их'} провайдера, "
+                                      f"или сайт не пускает {'её адрес' if one else 'их адреса'} (например, защита "
+                                      "сервера заблокировала IP)")
 
     def _sources_out(self, t):
         out = []

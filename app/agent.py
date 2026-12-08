@@ -148,7 +148,7 @@ def build_targets(cfg):
 def run_cycle(pool, cfg, neutral):
     """Одна проверка всех ресурсов. Возвращает (результаты для сервера, новые посторонние серверы для SNI)."""
     targets = build_targets(cfg)
-    timeout = int(cfg.get("timeout") or 7)
+    timeout = _num(cfg.get("timeout"), 2, 30, 7)
     opts = dict(cfg.get("opts") or {}, neutral=neutral)
     res = list(pool.map(lambda t: (t, S.check_full(t, timeout, opts)), targets))
     results = []
@@ -164,19 +164,56 @@ def run_cycle(pool, cfg, neutral):
     return results, new_neutral[:6], targets
 
 
+def _num(v, lo, hi, default):
+    try:
+        return max(lo, min(hi, int(v)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _why(e):
+    """Понятное объяснение ошибки связи с сервером."""
+    if isinstance(e, ssl.SSLCertVerificationError):
+        return (f"сертификат монитора не прошёл проверку ({e.verify_message}). Если у монитора свой сертификат, "
+                "укажите файл УЦ: --ca файл (в Docker — AGENT_CA)")
+    if isinstance(e, urllib.error.URLError) and isinstance(e.reason, ssl.SSLCertVerificationError):
+        return _why(e.reason)
+    if isinstance(e, ValueError):
+        return "сервер ответил не так, как ТСПУ-монитор: проверьте адрес (SERVER_URL)"
+    return f"нет связи с сервером ({e})"
+
+
 def run(link, once=False):
+    """Цикл агента: проверить → сразу отправить результаты и получить список на следующий раз → подождать.
+    Результаты уходят сразу после проверки, а не через интервал — иначе сбой у агента опаздывал бы."""
     pool = ThreadPoolExecutor(max_workers=16)
-    results, neutral, backoff, name = [], [], 5, None
+    cfg, neutral, backoff, name, pending, targets = None, [], 5, None, [], []
     while True:
         t0 = time.time()
+        if cfg is not None:
+            try:
+                if cfg.get("paused"):
+                    pending = []
+                else:
+                    pending, neutral, targets = run_cycle(pool, cfg, neutral)
+            except Exception as e:                        # одна неудачная проверка не должна останавливать агента
+                log("ошибка при проверке:", e)
+                pending = []
+            if once:
+                for t, r in zip(targets, pending):
+                    mark = "OK " if r["status"] in GOOD else "!! "
+                    print(f"{mark}{t['host']:<40} {S.LABELS.get(r['status'], r['status'])}"
+                          + (f" · {r['ms']} мс" if r.get("ms") is not None else "") + (f" · {r['detail']}" if r["detail"] else ""))
         try:
-            cfg = link.sync(results)
+            new = link.sync(pending)
+            pending = []
             backoff = 5
         except urllib.error.HTTPError as e:
             if e.code == 401:
                 log("сервер не принял ключ агента — проверьте ключ или выдайте новый в настройках монитора")
                 if once:
                     return 2
+                cfg = None
                 time.sleep(60)
             elif e.code == 429:
                 time.sleep(3)
@@ -186,32 +223,31 @@ def run(link, once=False):
                 backoff = min(60, backoff * 2)
             continue
         except Exception as e:
-            log(f"нет связи с сервером ({e}), повтор через {backoff} с")
+            log(_why(e) + (f", повтор через {backoff} с" if not once else ""))
             if once:
                 return 3
             time.sleep(backoff)
             backoff = min(60, backoff * 2)
             continue
-        if not isinstance(cfg, dict) or not cfg.get("ok"):
-            log("сервер прислал непонятный ответ — возможно, адрес указывает не на ТСПУ-монитор")
+        if not isinstance(new, dict) or not new.get("ok"):
+            log("сервер ответил не так, как ТСПУ-монитор: проверьте адрес (SERVER_URL)")
+            if once:
+                return 3
             time.sleep(30)
             continue
-        if name is None:
+        if once and cfg is not None:
+            print("Результаты отправлены на сервер.")
+            return 0
+        first = cfg is None
+        cfg = new
+        if name != (cfg.get("agent") or {}).get("name"):
             name = (cfg.get("agent") or {}).get("name") or "?"
             log(f"подключён к серверу как «{name}», ресурсов для проверки: {len(cfg.get('targets') or [])}")
-        results, neutral, targets = run_cycle(pool, cfg, neutral)
-        if once:
-            for t, r in zip(targets, results):
-                mark = "OK " if r["status"] in GOOD else "!! "
-                print(f"{mark}{t['host']:<40} {S.LABELS.get(r['status'], r['status'])}"
-                      + (f" · {r['ms']} мс" if r.get("ms") is not None else "") + (f" · {r['detail']}" if r["detail"] else ""))
-            try:
-                link.sync(results)
-                print("Результаты отправлены на сервер.")
-            except Exception as e:
-                print("Не удалось отправить результаты:", e)
-            return 0
-        interval = max(5, int(cfg.get("interval") or 30))
+        if cfg.get("paused") and first:
+            log("монитор на паузе — агент ждёт")
+        if first:
+            continue                                     # список получен — сразу первая проверка
+        interval = _num(cfg.get("interval"), 5, 3600, 30)
         time.sleep(max(0.0, t0 + interval - time.time()))
 
 
