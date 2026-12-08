@@ -16,10 +16,18 @@ Windows (tspu-agent.exe):
   tspu-agent.exe --install       запускать при старте Windows (задача планировщика от имени SYSTEM)
   tspu-agent.exe --uninstall     убрать из автозапуска
   tspu-agent.exe --once          одна проверка с выводом результатов — для проверки установки
+
+Адреса локальной сети (10.x, 192.168.x и т. п.) агент не проверяет, пока это не разрешено ключом --private
+(или AGENT_PRIVATE=1) — так агент на чужом сервере (VPS) не станет стучаться во внутреннюю сеть хостера,
+даже если монитор попросит. Пока монитор недоступен, агент продолжает проверки и копит результаты
+(до суток) — когда связь вернётся, они уйдут в историю.
 """
 import argparse
+import errno
+import ipaddress
 import json
 import os
+import socket
 import ssl
 import subprocess
 import sys
@@ -54,6 +62,8 @@ CONF_NAME = "tspu-agent.json"
 LOG_NAME = "tspu-agent.log"
 TASK_NAME = "TSPU monitor agent"
 GOOD = S.GOOD
+BACKLOG_MAX = 30000          # проверок без связи с монитором — не больше
+BACKLOG_AGE = 86400          # и не старше суток
 
 
 def base_dir():
@@ -123,6 +133,44 @@ class Link:
         self.last = 0.0
         self.lock = threading.Lock()      # основной цикл и частая проверка шлют по очереди
         self.cfg = None                   # последний список от сервера — общий для обоих циклов
+        self.bl, self.bl_seq, self.bl_lock = [], 0, threading.Lock()   # результаты, не дошедшие до монитора
+        self.down_since = None
+        self.down_logged = 0.0
+
+    def stash(self, results):
+        """Монитор недоступен — результаты откладываем, чтобы дослать потом (в историю)."""
+        now = time.time()
+        with self.bl_lock:
+            for r in results:
+                x = dict(id=r["id"], t=r.get("t") or int(now * 1000), status=r["status"], ms=r.get("ms"))
+                if r["status"] not in GOOD and r.get("detail"):
+                    x["detail"] = r["detail"][:150]
+                self.bl_seq += 1
+                self.bl.append((self.bl_seq, x))
+            self._trim(now)
+
+    def _trim(self, now):
+        cut, drop = int((now - BACKLOG_AGE) * 1000), 0
+        while drop < len(self.bl) and (len(self.bl) - drop > BACKLOG_MAX or self.bl[drop][1]["t"] < cut):
+            drop += 1
+        del self.bl[:drop]
+
+    def backlog_left(self):
+        with self.bl_lock:
+            return len(self.bl)
+
+    def offline(self, results, why):
+        self.stash(results)
+        now = time.time()
+        if self.cfg is None:
+            log(why)
+        elif self.down_since is None:
+            self.down_since = self.down_logged = now
+            log(why + " — проверки продолжаются, результаты будут досланы, когда связь вернётся")
+        elif now - self.down_logged >= 600:
+            self.down_logged = now
+            log(f"всё ещё нет связи с сервером ({int((now - self.down_since) // 60)} мин), "
+                f"накоплено проверок: {len(self.bl)} — {why}")
 
     def sync(self, results):
         with self.lock:
@@ -130,7 +178,19 @@ class Link:
             if wait > 0:
                 time.sleep(wait)
             self.last = time.time()
-            body = json.dumps({"version": S.VERSION, "results": results}, ensure_ascii=False).encode("utf-8")
+            with self.bl_lock:
+                self._trim(time.time())
+                chunk = self.bl[:S.AGENT_MAX_BACKLOG]
+                total = len(self.bl)
+            while True:
+                d = {"version": S.VERSION, "results": results}
+                if chunk:
+                    d["backlog"] = [x for _, x in chunk]
+                    d["backlog_left"] = total - len(chunk)
+                body = json.dumps(d, ensure_ascii=False).encode("utf-8")
+                if len(body) <= S.MAX_BODY - 4096 or not chunk:
+                    break
+                chunk = chunk[:len(chunk) // 2]
             req = urllib.request.Request(self.url, data=body, method="POST", headers={
                 "Content-Type": "application/json", "X-Agent-Token": self.token,
                 "User-Agent": f"tspu-agent/{S.VERSION}"})
@@ -138,7 +198,77 @@ class Link:
                 new = json.load(r)
             if isinstance(new, dict) and new.get("ok"):
                 self.cfg = new
+                with self.bl_lock:
+                    if chunk:
+                        self.bl = [e for e in self.bl if e[0] > chunk[-1][0]]
+                    left = len(self.bl)
+                if self.down_since is not None:
+                    log(f"связь с сервером восстановлена (не было {max(1, int((time.time() - self.down_since) // 60))} мин)"
+                        + (f", досылаю накопленные проверки: {left + len(chunk)}" if chunk else ""))
+                    self.down_since = None
             return new
+
+
+_guard = threading.local()
+_skipped = set()
+
+
+def install_guard(server_url):
+    """Агент не соединяется с адресами локальной сети (кроме самого монитора), пока не разрешено --private.
+    Проверяется каждое соединение, а не только адрес ресурса: перенаправление или подменённый DNS
+    тоже не уведут агента во внутреннюю сеть."""
+    allow = set()                             # только сам монитор: его адрес и порт
+    u = urllib.parse.urlsplit(server_url)
+    port = u.port or (443 if u.scheme == "https" else 80)
+    try:
+        allow.update((x[4][0], port) for x in socket.getaddrinfo(u.hostname, port))
+    except OSError:
+        pass
+
+    def denied(addr):
+        if not isinstance(addr, tuple) or not addr or not isinstance(addr[0], str):
+            return False
+        try:
+            ipaddress.ip_address(addr[0])
+        except ValueError:
+            return False
+        return (addr[0], addr[1] if len(addr) > 1 else None) not in allow and S.is_private(addr[0])
+
+    base = socket.socket
+
+    class Guarded(base):
+        def connect(self, addr):
+            if denied(addr):
+                _guard.hit = True
+                raise OSError(errno.EACCES, "агенту не разрешены адреса локальной сети")
+            return super().connect(addr)
+
+        def connect_ex(self, addr):
+            if denied(addr):
+                _guard.hit = True
+                return errno.EACCES
+            return super().connect_ex(addr)
+
+        def sendto(self, data, *args):
+            if args and denied(args[-1]):
+                _guard.hit = True
+                raise OSError(errno.EACCES, "агенту не разрешены адреса локальной сети")
+            return super().sendto(data, *args)
+
+    socket.socket = Guarded
+
+
+def checked(t, timeout, opts):
+    """Проверка ресурса; None — если она упёрлась в адрес локальной сети (такой результат не отправляем)."""
+    _guard.hit = False
+    r = S.check_full(t, timeout, opts)
+    if getattr(_guard, "hit", False):
+        if t["host"] not in _skipped:
+            _skipped.add(t["host"])
+            log(f"пропускаю {t['host']}: это адрес локальной сети. Если агент стоит в вашей сети (филиал через VPN), "
+                "разрешите такие адреса: --private или AGENT_PRIVATE=1")
+        return None
+    return r
 
 
 def build_targets(cfg):
@@ -155,7 +285,7 @@ def build_targets(cfg):
 
 
 def _item(t, r):
-    item = dict(id=t["id"], status=r["status"], detail=r.get("detail") or "", ms=r.get("ms"))
+    item = dict(id=t["id"], status=r["status"], detail=r.get("detail") or "", ms=r.get("ms"), t=int(time.time() * 1000))
     if r.get("layers") is not None:
         item["layers"] = r["layers"]
     return item
@@ -167,15 +297,17 @@ def run_cycle(pool, cfg, neutral, include_fast=False):
     targets = [t for t in build_targets(cfg) if include_fast or not t["every"]]
     timeout = _num(cfg.get("timeout"), 2, 30, 7)
     opts = dict(cfg.get("opts") or {}, neutral=neutral)
-    res = list(pool.map(lambda t: (t, S.check_full(t, timeout, opts)), targets))
+    res = list(pool.map(lambda t: (t, checked(t, timeout, opts)), targets))
     results = []
     new_neutral = []
     for t, r in res:
+        if r is None:
+            continue
         results.append(_item(t, r))
         if t["group"] != "user" and r["status"] in GOOD and r.get("ip"):
             new_neutral.append((r["ip"], t["group"]))
     new_neutral.sort(key=lambda x: x[1] != "foreign")
-    return results, new_neutral[:6], targets
+    return results, new_neutral[:6], [t for t, r in res if r is not None]
 
 
 def _num(v, lo, hi, default):
@@ -206,9 +338,10 @@ def fast_loop(link, neutral_ref):
 
     def job(t, timeout, opts):
         try:
-            r = S.check_full(t, timeout, opts)
-            with ql:
-                queue.append(_item(t, r))
+            r = checked(t, timeout, opts)
+            if r is not None:
+                with ql:
+                    queue.append(_item(t, r))
         except Exception as e:
             log("ошибка частой проверки:", t["host"], e)
         finally:
@@ -238,29 +371,31 @@ def fast_loop(link, neutral_ref):
                 last_flush = now
                 try:
                     link.sync(batch)
+                except urllib.error.HTTPError as e:
+                    if e.code != 401:
+                        link.offline(batch, f"частая проверка: сервер ответил ошибкой {e.code}")
                 except Exception as e:
-                    log("частая проверка: не удалось отправить результаты —", _why(e))
+                    link.offline(batch, "частая проверка: " + _why(e))
         except Exception as e:
             log("ошибка цикла частой проверки:", e)
 
 
 def run(link, once=False):
     """Цикл агента: проверить → сразу отправить результаты и получить список на следующий раз → подождать.
-    Результаты уходят сразу после проверки, а не через интервал — иначе сбой у агента опаздывал бы."""
+    Результаты уходят сразу после проверки, а не через интервал — иначе сбой у агента опаздывал бы.
+    Если монитор недоступен, проверки идут по прежнему расписанию, а результаты копятся до связи."""
     pool = ThreadPoolExecutor(max_workers=16)
-    cfg, neutral, backoff, name, pending, targets = None, [], 5, None, [], []
+    cfg, neutral, backoff, name, targets = None, [], 5, None, []
     neutral_ref = [neutral]
     if not once:
         threading.Thread(target=fast_loop, args=(link, neutral_ref), daemon=True).start()
     while True:
         t0 = time.time()
-        if cfg is not None:
+        pending = []
+        if cfg is not None and not cfg.get("paused"):
             try:
-                if cfg.get("paused"):
-                    pending = []
-                else:
-                    pending, neutral, targets = run_cycle(pool, cfg, neutral, include_fast=once)
-                    neutral_ref[0] = neutral
+                pending, neutral, targets = run_cycle(pool, cfg, neutral, include_fast=once)
+                neutral_ref[0] = neutral
             except Exception as e:                        # одна неудачная проверка не должна останавливать агента
                 log("ошибка при проверке:", e)
                 pending = []
@@ -269,31 +404,43 @@ def run(link, once=False):
                     mark = "OK " if r["status"] in GOOD else "!! "
                     print(f"{mark}{t['host']:<40} {S.LABELS.get(r['status'], r['status'])}"
                           + (f" · {r['ms']} мс" if r.get("ms") is not None else "") + (f" · {r['detail']}" if r["detail"] else ""))
-        try:
-            new = link.sync(pending)
-            pending = []
-            backoff = 5
-        except urllib.error.HTTPError as e:
-            if e.code == 401:
-                log("сервер не принял ключ агента — проверьте ключ или выдайте новый в настройках монитора")
+        new, bad_key = None, False
+        for attempt in range(3):
+            try:
+                new = link.sync(pending)
+            except urllib.error.HTTPError as e:
+                if e.code == 429 and attempt < 2:       # слишком часто (например, только что слала частая проверка)
+                    time.sleep(3)
+                    continue
+                if e.code == 401:
+                    log("сервер не принял ключ агента — проверьте ключ или выдайте новый в настройках монитора")
+                    bad_key = True
+                elif once:
+                    log(f"сервер ответил ошибкой {e.code}")
+                    return 3
+                else:
+                    link.offline(pending, f"сервер ответил ошибкой {e.code}")
+            except Exception as e:
                 if once:
-                    return 2
-                cfg = None
-                time.sleep(60)
-            elif e.code == 429:
-                time.sleep(3)
-            else:
-                log(f"сервер ответил ошибкой {e.code}, повтор через {backoff} с")
+                    log(_why(e))
+                    return 3
+                link.offline(pending, _why(e) + ("" if cfg is not None else f", повтор через {backoff} с"))
+            break
+        if bad_key:
+            if once:
+                return 2
+            cfg = None
+            time.sleep(60)
+            continue
+        if new is None:
+            if cfg is None:                       # списка ещё нет — проверять нечего, просто пробуем снова
                 time.sleep(backoff)
                 backoff = min(60, backoff * 2)
+            else:                                 # список есть — проверяем по расписанию и копим результаты
+                interval = _num(cfg.get("interval"), 5, 3600, 30)
+                time.sleep(max(1.0, t0 + interval - time.time()))
             continue
-        except Exception as e:
-            log(_why(e) + (f", повтор через {backoff} с" if not once else ""))
-            if once:
-                return 3
-            time.sleep(backoff)
-            backoff = min(60, backoff * 2)
-            continue
+        backoff = 5
         if not isinstance(new, dict) or not new.get("ok"):
             log("сервер ответил не так, как ТСПУ-монитор: проверьте адрес (SERVER_URL)")
             if once:
@@ -313,6 +460,12 @@ def run(link, once=False):
         if first:
             continue                                     # список получен — сразу первая проверка
         interval = _num(cfg.get("interval"), 5, 3600, 30)
+        # накопленное без связи — досылаем сразу, не дожидаясь следующих циклов
+        while link.backlog_left() and time.time() < t0 + interval - 3:
+            try:
+                link.sync([])
+            except Exception:
+                break
         time.sleep(max(0.0, t0 + interval - time.time()))
 
 
@@ -357,6 +510,8 @@ def main(argv=None):
     ap.add_argument("--install", action="store_true", help="Windows: запускать при старте системы")
     ap.add_argument("--uninstall", action="store_true", help="Windows: убрать из автозапуска")
     ap.add_argument("--once", action="store_true", help="одна проверка с выводом результатов")
+    ap.add_argument("--private", action="store_true",
+                    help="разрешить проверку адресов локальной сети (агент в вашей сети или в филиале через VPN)")
     a = ap.parse_args(argv)
 
     if a.uninstall:
@@ -365,11 +520,13 @@ def main(argv=None):
     server = norm_server(a.server or os.environ.get("SERVER_URL") or conf.get("server"))
     token = (a.token or os.environ.get("AGENT_TOKEN") or conf.get("token") or "").strip()
     ca = a.ca or os.environ.get("AGENT_CA") or conf.get("ca") or None
+    private = a.private or os.environ.get("AGENT_PRIVATE", "").strip().lower() in ("1", "yes", "true", "да") \
+        or conf.get("private") is True
     if a.save or (a.install and (a.server or a.token)):
         if not server or not token:
             print("Для сохранения нужны и --server, и --token")
             return 1
-        save_conf(dict(server=server, token=token, **({"ca": ca} if ca else {})))
+        save_conf(dict(server=server, token=token, **({"ca": ca} if ca else {}), **({"private": True} if private else {})))
     if a.install:
         if not server or not token:
             print(f"Сначала укажите адрес и ключ: --server ... --token ... (они сохранятся в {CONF_NAME})")
@@ -379,7 +536,10 @@ def main(argv=None):
         ap.print_help()
         print("\nНужны адрес сервера и ключ агента: --server и --token (или SERVER_URL и AGENT_TOKEN).")
         return 1
-    log(f"агент ТСПУ-монитора v{S.VERSION}: сервер {server}")
+    log(f"агент ТСПУ-монитора v{S.VERSION}: сервер {server}"
+        + ("" if private else "; адреса локальной сети не проверяются (разрешить: --private)"))
+    if not private:
+        install_guard(server)
     try:
         return run(Link(server, token, ca), once=a.once)
     except KeyboardInterrupt:

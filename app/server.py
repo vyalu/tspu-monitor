@@ -46,6 +46,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import geo
 import quic
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
@@ -77,8 +78,13 @@ SPARK_HOURS, SPARK_BUCKETS = 6, 36
 KEEP_DAYS = 35
 AGENT_MIN_SYNC = 2          # агент может присылать результаты не чаще раза в 2 секунды
 AGENT_MAX_RESULTS = 400
+AGENT_MAX_BACKLOG = 600      # проверок, накопленных агентом без связи, — за один обмен
+BACKLOG_MAX_AGE = 86400_000  # досланные проверки старше суток не принимаем
+BAD_TOKEN_LIMIT = 10         # попыток с неверным ключом агента с одного адреса за 10 минут
+ZOOM_STEPS = (5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600)   # шаг шкалы при увеличении, с
 AGENT_NAME_MAX = 40
 AGENT_MAX_COUNT = 50
+BAD_SLEEP = threading.BoundedSemaphore(4)
 # Частая проверка отдельных ресурсов
 BOOST_MAX = 5               # одновременно не больше 5 ресурсов — чтобы не долбить чужие серверы
 BOOST_EVERY = (5, 10, 15, 30)
@@ -1003,6 +1009,7 @@ def globalping(host, port, scheme):
         raw = (res.get("rawOutput") or "").strip()
         err = "" if ok else (raw.splitlines()[-1] if raw else (res.get("status") or "ошибка"))[:160]
         probes.append(dict(country=p.get("country", ""), city=p.get("city", ""), network=p.get("network", ""),
+                           place=geo.where(p.get("city"), p.get("country")), net=geo.org_short(p.get("network")),
                            asn=p.get("asn"), ok=ok, code=code,
                            ms=(res.get("timings") or {}).get("total"), error=err))
     ru = [p for p in probes if p["country"] == "RU"]
@@ -1141,7 +1148,11 @@ class Monitor:
         self.db.commit()
         self.settings = dict(interval=30, confirm=2, timeout=7, sound=True, popup=True, controls=True,
                              diag_trace=True, diag_global=True,
-                             quic=True, ech=True, slow_kbps=300, changed=True, site_name="Сервер")
+                             quic=True, ech=True, slow_kbps=300, changed=True, site_name="Сервер", site_place="")
+        self.site_geo = None                  # где стоит сам монитор — по его внешнему IP
+        self.bad_tok = {}                     # адрес → [попыток с неверным ключом, начало окна, когда сообщили]
+        self.bad_lock = threading.Lock()
+        self.geo_busy = set()
         self.diag_running = set()
         self.diag_last = {}
         self.gp_times = []
@@ -1167,7 +1178,7 @@ class Monitor:
         return dict(p, id=tid, group=group, name=name, status=PENDING, detail="", ms=None,
                     since=now_ms(), fails=0, alerted=False, down_since=None, incident=None,
                     warn=[], wseen={}, h3=None, kbps=None, base=None, cand=0, ip=None, layers=[],
-                    boost=None, boost_next=0)
+                    boost=None, boost_next=0, internal=bool(IP_RE.match(p["host"]) and is_private(p["host"])))
 
     def active(self):
         return self.user + (self.ctl if self.settings["controls"] else [])
@@ -1180,9 +1191,23 @@ class Monitor:
 
     # --- агенты (точки проверки в других сетях)
     @staticmethod
-    def _agent(aid, name, h, alert, created):
+    def _agent(aid, name, h, alert, created, private=False, place="", geo_=None):
         return dict(id=aid, name=name, hash=h, alert=alert, created=created or now_ms(),
-                    last_seen=None, online=False, version=None, ip=None, mode=None, res={}, last_sync=0)
+                    last_seen=None, online=False, version=None, ip=None, mode=None, res={}, last_sync=0,
+                    private=bool(private), place=place or "", geo=geo_ if isinstance(geo_, dict) else None,
+                    pub_ip=None, geo_t=0, bl_got=0)
+
+    @staticmethod
+    def _checks(a, t):
+        """Проверяет ли агент этот ресурс: адреса локальной сети — только агентам, которым это разрешено
+        (филиал через VPN). Агенту на чужом сервере (VPS) их список не отдаём."""
+        return a["private"] or not t.get("internal")
+
+    def place_of(self, a):
+        return a["place"] or geo.label(a["geo"])
+
+    def site_place(self):
+        return self.settings["site_place"] or geo.label(self.site_geo)
 
     @staticmethod
     def _ares():
@@ -1231,7 +1256,7 @@ class Monitor:
         self.event("info", "", f"агенту «{a['name']}» выдан новый ключ, старый больше не действует")
         return tok
 
-    def update_agent(self, aid, name=None, alert=None):
+    def update_agent(self, aid, name=None, alert=None, private=None, place=None):
         with self.lock:
             a = self.find_agent(aid)
             if not a:
@@ -1240,8 +1265,86 @@ class Monitor:
                 a["name"] = self._clean_name(name)
             if alert is not None:
                 a["alert"] = bool(alert)
+            if place is not None:
+                a["place"] = self._clean_place(place)
+            if private is not None and bool(private) != a["private"]:
+                a["private"] = bool(private)
+                if not a["private"]:            # внутренние ресурсы у этой точки больше не проверяются
+                    for t in self.user:
+                        if t.get("internal"):
+                            a["res"].pop(t["id"], None)
+                            self._db("UPDATE incidents SET end=? WHERE src=? AND tid=? AND end IS NULL",
+                                     (now_ms(), a["id"], t["id"]))
             self.save()
         return True
+
+    @staticmethod
+    def _clean_place(s):
+        s = re.sub(r"[\x00-\x1f\x7f]", "", str(s or "")).strip()
+        return re.sub(r"\s+", " ", s)[:60]
+
+    # --- где стоит точка: провайдер и город по IP (RIPEstat)
+    def locate_agent(self, a, ip, force=False):
+        """Определить, где стоит агент, по его внешнему адресу. Без force — только если разрешены
+        внешние сервисы диагностики, адрес новый и последняя попытка была больше часа назад."""
+        if not geo.public_ip(ip):
+            return None
+        with self.lock:
+            if not force and (not self.settings["diag_global"] or (a["geo"] or {}).get("ip") == ip
+                              or time.time() - a["geo_t"] < 3600 or a["id"] in self.geo_busy):
+                return None
+            a["geo_t"] = time.time()
+            self.geo_busy.add(a["id"])
+        try:
+            g = geo.lookup(ip)
+        finally:
+            with self.lock:
+                self.geo_busy.discard(a["id"])
+        if g:
+            with self.lock:
+                a["geo"] = dict(g, t=now_ms())
+                self.save()
+        return g
+
+    def locate_site(self, force=False):
+        if not force and (not self.settings["diag_global"] or
+                          (self.site_geo and now_ms() - self.site_geo.get("t", 0) < 86400_000)):
+            return None
+        g = geo.lookup()
+        if g:
+            with self.lock:
+                self.site_geo = dict(g, t=now_ms())
+                self.save()
+        return g
+
+    def geo_loop(self):
+        """Раз в сутки — где стоит сам монитор (провайдер и город меняются редко)."""
+        time.sleep(20)
+        while True:
+            try:
+                self.locate_site()
+            except Exception as e:
+                log("определение места:", e)
+            time.sleep(6 * 3600)
+
+    # --- попытки обмена с неверным ключом агента
+    def bad_token(self, who):
+        """→ True, если с этого адреса уже слишком много попыток (отвечаем сразу, без задержки)."""
+        now = time.time()
+        with self.bad_lock:
+            if len(self.bad_tok) > 5000:
+                self.bad_tok = {k: v for k, v in self.bad_tok.items() if now - v[1] < 600}
+            c = self.bad_tok.get(who)
+            if not c or now - c[1] > 600:
+                c = self.bad_tok[who] = [0, now, c[2] if c else 0]
+            c[0] += 1
+            report = c[0] == BAD_TOKEN_LIMIT and now - c[2] > 3600
+            if report:
+                c[2] = now
+        if report:
+            self.event("warn", "", f"{BAD_TOKEN_LIMIT} попыток обмена с неверным ключом агента с адреса {who} за 10 минут. "
+                                   "Если это не ваш агент со старым ключом — закройте адрес для агентов от чужих адресов")
+        return c[0] > BAD_TOKEN_LIMIT
 
     def remove_agent(self, aid):
         with self.lock:
@@ -1261,15 +1364,18 @@ class Monitor:
                     opts=dict(quic=s["quic"], ech=s["ech"]), paused=not self.running,
                     targets=[dict(id=t["id"], url=t["url"], group=t["group"],
                                   **({"every": t["boost"]["every"]} if t.get("boost") else {}))
-                             for t in self.active()] if self.running else [])
+                             for t in self.active() if self._checks(a, t)] if self.running else [])
 
-    def agent_sync(self, a, data, ip):
+    def agent_sync(self, a, data, ip, pub_ip=None):
         """Агент прислал результаты прошлого цикла — применяем и отдаём список на следующий."""
         t_now = now_ms()
+        if pub_ip and pub_ip != a["pub_ip"]:
+            threading.Thread(target=self.locate_agent, args=(a, pub_ip), daemon=True).start()
         with self.lock:
             a["last_sync"] = time.time()
             a["last_seen"] = t_now
             a["ip"] = ip
+            a["pub_ip"] = pub_ip
             v = data.get("version")
             a["version"] = re.sub(r"[^0-9A-Za-z.+-]", "", str(v))[:20] if v else None
             if not a["online"]:
@@ -1282,7 +1388,38 @@ class Monitor:
                 if c:
                     results.append(c)
             self._apply_agent(a, results, t_now)
+            bl = data.get("backlog")
+            n = self._backlog(a, bl if isinstance(bl, list) else [], t_now)
+            a["bl_got"] += n
+            if a["bl_got"] and (not n or not data.get("backlog_left")):       # дослано всё
+                self.event("info", "", f"агент «{a['name']}» дослал {a['bl_got']} {_n(a['bl_got'], 'проверку', 'проверки', 'проверок')} "
+                                       "за время без связи — они в истории", t_now)
+                a["bl_got"] = 0
             return self.agent_config(a)
+
+    def _backlog(self, a, items, t_now):
+        """Проверки, которые агент сделал, пока монитор был недоступен: только в историю (шкала и список
+        проверок), текущее состояние и сбои по ним не меняются."""
+        rows = []
+        for x in items[:AGENT_MAX_BACKLOG]:
+            if not isinstance(x, dict):
+                continue
+            tid, st, t = x.get("id"), x.get("status"), x.get("t")
+            if not isinstance(tid, str) or st not in AGENT_STATUSES or not isinstance(t, int) or isinstance(t, bool) \
+                    or not t_now - BACKLOG_MAX_AGE <= t <= t_now + 60_000:
+                continue
+            tg = self.find(tid)
+            if not tg or not self._checks(a, tg):
+                continue
+            ms = x.get("ms")
+            ms = int(ms) if isinstance(ms, (int, float)) and not isinstance(ms, bool) and 0 <= ms <= 600_000 else None
+            t = min(t, t_now)
+            rows.append((tid, t, st, ms, a["id"], None if st in GOOD else str(x.get("detail") or "")[:300], tid, t, a["id"]))
+        if not rows:
+            return 0
+        cur = self._db("INSERT INTO checks(tid,t,status,ms,src,detail) SELECT ?,?,?,?,?,? "
+                       "WHERE NOT EXISTS (SELECT 1 FROM checks WHERE tid=? AND t=? AND src=?)", rows, many=True)
+        return max(0, cur.rowcount)        # повтор той же пачки (ответ потерялся) не считаем
 
     def _apply_agent(self, a, results, t_now):
         rows = []
@@ -1290,7 +1427,7 @@ class Monitor:
         name = a["name"]
         for tid, r in results:
             t = self.find(tid)
-            if not t:
+            if not t or not self._checks(a, t):
                 continue
             st = a["res"].get(tid) or self._ares()
             a["res"][tid] = st
@@ -1383,7 +1520,7 @@ class Monitor:
             pts.append((self.settings["site_name"], t["status"] in GOOD))
         for a in self.agents:
             st = a["res"].get(t["id"])
-            if a["online"] and st and st["status"] != PENDING and a["mode"] != "nonet":
+            if a["online"] and st and st["status"] != PENDING and a["mode"] != "nonet" and self._checks(a, t):
                 pts.append((a["name"], st["status"] in GOOD))
         if len(pts) < 2:
             return None
@@ -1404,8 +1541,11 @@ class Monitor:
     def _sources_out(self, t):
         out = []
         for a in self.agents:
+            if not self._checks(a, t):
+                continue
             st = a["res"].get(t["id"]) if a["online"] else None
-            item = dict(aid=a["id"], name=a["name"], online=a["online"], alert=a["alert"], mode=a["mode"])
+            item = dict(aid=a["id"], name=a["name"], online=a["online"], alert=a["alert"], mode=a["mode"],
+                        place=self.place_of(a))
             if st:
                 lay = [dict(x, name=STEP_NAMES[x["code"]], bname=x.get("bname") or LAYER_NAMES[x["code"]]) for x in st["layers"]]
                 if lay and a["mode"] == "whitelist" and st["status"] not in GOOD:
@@ -1442,7 +1582,10 @@ class Monitor:
                     self.user[-1]["boost"] = dict(every=b["every"], until=b["until"])
         for a in d.get("agents", []):
             if isinstance(a, dict) and all(isinstance(a.get(k), str) and a.get(k) for k in ("id", "name", "hash")):
-                self.agents.append(self._agent(a["id"], a["name"], a["hash"], bool(a.get("alert")), a.get("created")))
+                self.agents.append(self._agent(a["id"], a["name"], a["hash"], bool(a.get("alert")), a.get("created"),
+                                               a.get("private"), self._clean_place(a.get("place")), a.get("geo")))
+        if isinstance(d.get("site_geo"), dict):
+            self.site_geo = d["site_geo"]
         # незакрытые инциденты: продолжаем их после перезапуска
         with self.db_lock:
             rows = self.db.execute("SELECT id, tid, start, status, detail, src FROM incidents WHERE end IS NULL").fetchall()
@@ -1462,8 +1605,9 @@ class Monitor:
         d = dict(settings=self.settings, running=self.running, auth=self.auth,
                  targets=[dict(id=t["id"], name=t["name"], url=t["url"], **({"boost": t["boost"]} if t["boost"] else {}))
                           for t in self.user],
-                 agents=[dict(id=a["id"], name=a["name"], hash=a["hash"], alert=a["alert"], created=a["created"])
-                         for a in self.agents])
+                 agents=[dict(id=a["id"], name=a["name"], hash=a["hash"], alert=a["alert"], created=a["created"],
+                              private=a["private"], place=a["place"], geo=a["geo"]) for a in self.agents],
+                 site_geo=self.site_geo)
         tmp = self.cfg_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False, indent=2)
@@ -1670,6 +1814,8 @@ class Monitor:
                     lay = t["layers"] if r["status"] == prev_status else []
                 t.update(status=r["status"], detail=r["detail"], ms=r["ms"], ip=r.get("ip"),
                          h3=r.get("h3"), kbps=r.get("kbps") if good else None, layers=lay)
+                if r.get("ip"):
+                    t["internal"] = is_private(r["ip"])
                 if not good and t["incident"] and r["status"] != prev_status:
                     self._db("UPDATE incidents SET status=?, detail=? WHERE id=?", (r["status"], r["detail"], t["incident"]))
                 blocks = [x.get("bname") or x["code"] for x in t["layers"] if x["state"] == "block"]
@@ -1884,6 +2030,10 @@ class Monitor:
             except Exception:
                 d = {}
             d.update(t=t, reason=reason)
+            for p in ((d.get("global") or {}).get("probes") or []):      # и для запусков до 1.9
+                if isinstance(p, dict):
+                    p.setdefault("place", geo.where(p.get("city"), p.get("country")))
+                    p.setdefault("net", geo.org_short(p.get("network")))
             res.append(d)
         return dict(running=tid in self.diag_running, items=res)
 
@@ -1937,7 +2087,8 @@ class Monitor:
             st = dict(version=VERSION, running=self.running, checked_at=self.checked_at, next_in=next_in, now=t_now,
                       mode=self.mode,
                       agents=[dict(id=a["id"], name=a["name"], online=a["online"], last_seen=a["last_seen"],
-                                   alert=a["alert"], mode=a["mode"]) for a in self.agents],
+                                   alert=a["alert"], mode=a["mode"], place=self.place_of(a)) for a in self.agents],
+                      site_place=self.site_place(),
                       settings=self.settings, targets=targets)
         with self.db_lock:
             ev = self.db.execute("SELECT t, kind, host, text FROM events ORDER BY t DESC LIMIT 150").fetchall()
@@ -1963,10 +2114,18 @@ class Monitor:
         names = {x["id"]: x["name"] for x in self.agents}
         return lambda src: self.settings["site_name"] if not src else names.get(src, "удалённая точка")
 
-    def timeline(self, tid, rng):
+    @staticmethod
+    def zoom_window(a, b):
+        """Увеличенный участок шкалы: от 2 минут до 7 дней, шаг — чтобы вышло не больше 300 отрезков."""
+        a, b = sorted((int(a), int(b)))
+        span = max(120_000, min(7 * 86400_000, b - a))
+        step = next((s for s in ZOOM_STEPS if span / (s * 1000) <= 300), ZOOM_STEPS[-1]) * 1000
+        return a // step * step, -(-(a + span) // step) * step, step
+
+    def timeline(self, tid, rng, zoom=None):
         """Шкала для подробной истории: по каждой точке (сервер и агенты) и каждому отрезку —
         [проверок, из них неудачных, частый тип сбоя, средний отклик, наибольший отклик] или None."""
-        a, b, step = self.window(rng)
+        a, b, step = self.zoom_window(*zoom) if zoom else self.window(rng)
         nb = (b - a) // step
         with self.db_lock:
             rows = self.db.execute("SELECT t, status, ms, src FROM checks WHERE tid=? AND t>=? AND t<?",
@@ -2000,11 +2159,13 @@ class Monitor:
         out = []
         for k in keys:
             arr = acc.get(k, [None] * nb)
-            out.append(dict(src=k or None, name=name(k), prev=prev.get(k), b=[
+            ag = self.find_agent(k) if k else None
+            out.append(dict(src=k or None, name=name(k), place=self.place_of(ag) if ag else (self.site_place() if not k else ""),
+                            prev=prev.get(k), b=[
                 None if c is None else [c[0], c[1], max(c[2], key=c[2].get) if c[2] else None,
                                         round(c[3] / c[4]) if c[4] else None, c[5] if c[4] else None]
                 for c in arr]))
-        return {"from": a, "to": b, "step": step, "now": now_ms(), "first_check": first, "points": out,
+        return {"from": a, "to": b, "step": step, "now": now_ms(), "first_check": first, "points": out, "zoom": bool(zoom),
                 "labels": {k: v for k, v in LABELS.items() if k != PENDING}}
 
     def raw_checks(self, tid, a, b):
@@ -2014,9 +2175,11 @@ class Monitor:
             rows = self.db.execute("SELECT t, status, ms, src, detail FROM checks WHERE tid=? AND t>=? AND t<? "
                                    "ORDER BY t LIMIT 5000", (tid, a, b)).fetchall()
         name = self._src_names()
+        places = {x["id"]: self.place_of(x) for x in self.agents}
+        places[None] = self.site_place()
         return {"from": a, "to": b, "site_name": self.settings["site_name"], "keep_days": KEEP_DAYS, "checks": [
-            dict(t=t, src=src, name=name(src), status=st, label=LABELS.get(st, st), ms=ms, detail=d or "")
-            for t, st, ms, src, d in rows]}
+            dict(t=t, src=src, name=name(src), place=places.get(src, ""), status=st, label=LABELS.get(st, st), ms=ms,
+                 detail=d or "") for t, st, ms, src, d in rows]}
 
     def history(self, tid, rng):
         a, b, _ = self.window(rng)
@@ -2110,6 +2273,7 @@ class Monitor:
             if "timeout" in d: s["timeout"] = clamp(d["timeout"], 2, 30, s["timeout"])
             if "slow_kbps" in d: s["slow_kbps"] = clamp(d["slow_kbps"], 0, 1_000_000, s["slow_kbps"])
             if "site_name" in d: s["site_name"] = self._clean_name(d["site_name"]) or s["site_name"]
+            if "site_place" in d: s["site_place"] = self._clean_place(d["site_place"])
             for k in ("sound", "popup", "controls", "diag_trace", "diag_global", "quic", "ech", "changed"):
                 if k in d:
                     s[k] = bool(d[k])
@@ -2211,7 +2375,11 @@ class Handler(BaseHTTPRequestHandler):
             if not t:
                 return self._send(404, {"error": "not found"})
             if path == "/api/timeline":
-                return self._send(200, MON.timeline(tid, rng))
+                try:
+                    zoom = (int(q["from"][0]), int(q["to"][0])) if "from" in q and "to" in q else None
+                except ValueError:
+                    return self._send(400, {"error": "bad range"})
+                return self._send(200, MON.timeline(tid, rng, zoom))
             h = MON.history(tid, rng)
             if path.endswith(".csv"):
                 buf = io.StringIO()
@@ -2240,9 +2408,9 @@ class Handler(BaseHTTPRequestHandler):
             if path.endswith(".csv"):
                 buf = io.StringIO()
                 w = csv.writer(buf, delimiter=";")
-                w.writerow(["ресурс", "точка", "время", "результат", "код", "отклик, мс", "подробности"])
+                w.writerow(["ресурс", "точка", "где", "время", "результат", "код", "отклик, мс", "подробности"])
                 for c in r["checks"]:
-                    w.writerow([t["host"], c["name"], dt.datetime.fromtimestamp(c["t"] / 1000).strftime("%d.%m.%Y %H:%M:%S"),
+                    w.writerow([t["host"], c["name"], c["place"], dt.datetime.fromtimestamp(c["t"] / 1000).strftime("%d.%m.%Y %H:%M:%S"),
                                 "работает" if c["status"] in GOOD else c["label"], c["status"],
                                 "" if c["ms"] is None else c["ms"], c["detail"]])
                 fn = f"checks_{t['host']}_{dt.datetime.fromtimestamp(a / 1000):%Y%m%d-%H%M}.csv"
@@ -2259,8 +2427,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(401, {"error": "auth"})
             with MON.lock:
                 items = [dict(id=a["id"], name=a["name"], online=a["online"], last_seen=a["last_seen"], version=a["version"],
-                              ip=a["ip"], alert=a["alert"], mode=a["mode"], created=a["created"]) for a in MON.agents]
-            return self._send(200, {"agents": items, "version": VERSION})
+                              ip=a["ip"], alert=a["alert"], mode=a["mode"], created=a["created"], private=a["private"],
+                              place=a["place"], place_auto=geo.label(a["geo"]), pub_ip=a["pub_ip"]) for a in MON.agents]
+                site = dict(place=MON.settings["site_place"], place_auto=geo.label(MON.site_geo))
+            return self._send(200, {"agents": items, "version": VERSION, "site": site,
+                                    "internal": [t["host"] for t in MON.user if t.get("internal")]})
         if path in ("/", "/index.html") or not path.startswith("/api/"):
             fp = os.path.join(STATIC_DIR, "index.html")
             with open(fp, "rb") as f:
@@ -2288,20 +2459,28 @@ class Handler(BaseHTTPRequestHandler):
 
     def _agent_sync(self):
         """Обмен с агентом. Вход — только по ключу агента (пароль страницы и вход администратора не нужны)."""
+        real = self.client_address[0]
+        fwd = self.headers.get("X-Forwarded-For", "").split(",")[0].strip()[:45]
         a = MON.agent_by_token(self.headers.get("X-Agent-Token", ""))
         if not a:
-            time.sleep(0.5)
+            # подобрать ключ нельзя (256 бит), но и держать поток на каждую чужую попытку незачем:
+            # после 10 попыток с адреса — отказ сразу, задержка — не больше чем у 4 запросов одновременно
+            if MON.bad_token(fwd or real):
+                return self._send(429, {"error": "too many bad tokens"})
+            if BAD_SLEEP.acquire(blocking=False):
+                try:
+                    time.sleep(0.5)
+                finally:
+                    BAD_SLEEP.release()
             return self._send(401, {"error": "bad agent token"})
         if time.time() - a["last_sync"] < AGENT_MIN_SYNC:
             return self._send(429, {"error": "too often"})
         data = self._read_json()
         if data is None:
             return
-        ip = self.client_address[0]
-        fwd = self.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-        if fwd:
-            ip = f"{fwd[:45]} (через {ip})"
-        return self._send(200, MON.agent_sync(a, data, ip))
+        ip = f"{fwd} (через {real})" if fwd else real
+        pub = fwd if fwd and geo.public_ip(fwd) else (real if geo.public_ip(real) else None)
+        return self._send(200, MON.agent_sync(a, data, ip, pub))
 
     def do_POST(self):
         path, _ = self._route()
@@ -2399,8 +2578,26 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": MON.remove_agent(str(data.get("id", "")))})
         if path == "/api/agents/update":
             ok = MON.update_agent(str(data.get("id", "")), name=data.get("name") if "name" in data else None,
-                                  alert=data.get("alert") if "alert" in data else None)
+                                  alert=data.get("alert") if "alert" in data else None,
+                                  private=data.get("private") if "private" in data else None,
+                                  place=data.get("place") if "place" in data else None)
             return self._send(200, {"ok": ok})
+        if path == "/api/locate":
+            # определить по IP, где стоит агент (id) или сам монитор (без id) — по кнопке, даже если
+            # автоматическое определение выключено вместе с внешней диагностикой
+            aid = str(data.get("id") or "")
+            if aid:
+                a = MON.find_agent(aid)
+                if not a:
+                    return self._send(404, {"error": "Агент не найден"})
+                if not a["pub_ip"]:
+                    return self._send(400, {"error": "Внешний адрес агента неизвестен (агент за VPN или ещё не подключался) — впишите место вручную"})
+                g = MON.locate_agent(a, a["pub_ip"], force=True)
+            else:
+                g = MON.locate_site(force=True)
+            if not g:
+                return self._send(502, {"error": "Не удалось определить: RIPEstat недоступен или не знает этот адрес"})
+            return self._send(200, {"ok": True, "place": geo.label(g)})
         if path == "/api/agents/token":
             tok = MON.new_agent_token(str(data.get("id", "")))
             return self._send(200 if tok else 404, {"ok": bool(tok), "token": tok})
@@ -2412,6 +2609,7 @@ def main():
     MON = Monitor()
     threading.Thread(target=MON.loop, daemon=True).start()
     threading.Thread(target=MON.boost_loop, daemon=True).start()
+    threading.Thread(target=MON.geo_loop, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     srv.daemon_threads = True
     log(f"ТСПУ-монитор v{VERSION} запущен: http://0.0.0.0:{PORT}  (данные: {DATA_DIR}, пароль: {'да' if AUTH else 'нет'})")

@@ -3,3 +3,4 @@ __pycache__/
 data/
 *.tar.gz
 .env
+caddy-data/

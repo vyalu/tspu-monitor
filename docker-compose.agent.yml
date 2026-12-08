@@ -18,6 +18,9 @@ services:
       TZ: Europe/Moscow
       SERVER_URL: ${SERVER_URL:?укажите SERVER_URL в файле .env}
       AGENT_TOKEN: ${AGENT_TOKEN:?укажите AGENT_TOKEN в файле .env}
+      # Адреса локальной сети (10.x, 192.168.x…) агент не проверяет. Если агент стоит в вашей сети
+      # или в филиале с VPN до офиса, разрешите: AGENT_PRIVATE=1 в файле .env. На VPS — не нужно.
+      AGENT_PRIVATE: ${AGENT_PRIVATE:-}
       # Если у монитора HTTPS со своим сертификатом — положите файл УЦ рядом и раскомментируйте:
       # AGENT_CA: /certs/ca.crt
     # volumes:

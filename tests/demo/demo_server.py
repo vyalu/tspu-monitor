@@ -223,6 +223,11 @@ def seed(mon):
     for name in DEMO_AGENTS:
         mon.add_agent(name)
     north = mon.agents[0]
+    # где стоят точки (провайдеры выдуманы): филиал — через VPN, проверяет и внутренние адреса
+    mon.site_geo = dict(ip="", org="Провайдер А", city="Moscow", country="RU", t=now)
+    north.update(private=True, place="Провайдер Б · Санкт-Петербург")
+    mon.agents[1]["geo"] = dict(ip="", org="Хостинг Д", city="Frankfurt am Main", country="DE", t=now)
+    mon.save()
     mail = next(t for t, _ in added if t["host"] == "mail.example.ru")
     a = now - (60 * 24 + 200) * 60_000
     mon._db("INSERT INTO incidents(tid,start,end,status,detail,src) VALUES(?,?,?,?,?,?)",
@@ -233,6 +238,8 @@ def seed(mon):
     rows = []
     for i, ag in enumerate(mon.agents):
         for t, base in added:
+            if not mon._checks(ag, t):          # внутренний адрес — только у филиала с VPN
+                continue
             for ts in range(now - 86400_000, now - 20_000, 60_000):
                 st = "OK"
                 if i == 0 and t is mail and a <= ts < a + 14 * 60_000:

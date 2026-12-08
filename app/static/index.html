@@ -203,6 +203,7 @@ main.dim > *{opacity:.55}
   background:var(--surface);border:1px solid var(--border);color:var(--text)}
 .pt svg{width:16px;height:16px;flex:0 0 16px}
 .pt .ms{font-family:var(--mono);font-size:12.5px;font-weight:500;color:var(--muted)}
+.pt .pl{font-weight:500;font-size:12.5px;opacity:.75}
 .pt.ok svg{color:var(--ok)}
 .pt.bad{background:var(--bad-solid);border-color:var(--bad-solid);color:#fff}
 .pt.bad .ms{color:#fff;opacity:.85}
@@ -222,6 +223,9 @@ main.dim > *{opacity:.55}
 .ag .ag-m{flex:1 1 100%;font-size:12.5px;color:var(--muted)}
 .ag .ag-a{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .ag label{display:inline-flex;gap:6px;align-items:center;font-size:13px;cursor:pointer}
+.ag .ag-pl{font-size:13px;color:var(--muted)}
+.pl-row{display:flex;gap:8px}
+.pl-row input{flex:1 1 auto;min-width:0}
 .ag-tok{border:1px solid var(--info);background:var(--info-bg);border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
 .ag-tok h4{font-size:14px;font-weight:600;color:var(--info)}
 .ag-tok .key{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -356,7 +360,10 @@ h3.sub{font-size:14.5px;font-weight:600;margin-bottom:8px}
 .tlx-note svg{width:15px;height:15px;flex:none}
 .tlx{position:relative;display:grid;grid-template-columns:110px minmax(0,1fr);column-gap:10px}
 @media (max-width:560px){ .tlx{grid-template-columns:76px minmax(0,1fr)} }
-.tlx-nm{height:24px;margin-bottom:6px;line-height:24px;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tlx-nm{height:30px;display:flex;flex-direction:column;justify-content:flex-start;font-size:12.5px;line-height:15px;padding-top:4px;white-space:nowrap;overflow:hidden}
+.tlx-nm span,.tlx-nm small{overflow:hidden;text-overflow:ellipsis}
+.tlx-nm:not(:has(small)){padding-top:5px;line-height:15px}
+.tlx-nm small{font-size:11px;color:var(--muted);line-height:12px}
 .tlx-yl{position:relative;height:100px;margin-top:8px}
 .tlx-yl span{position:absolute;right:0;transform:translateY(-50%);font-family:var(--mono);font-size:11px;color:var(--muted)}
 .tlx-plot{position:relative;cursor:crosshair;outline:none;touch-action:pan-y;border-radius:4px}
@@ -368,6 +375,15 @@ h3.sub{font-size:14.5px;font-weight:600;margin-bottom:8px}
 .s-bad{background:var(--bad-solid);min-width:2px}
 .s-nd{background:var(--neutral-bg)}
 .s-fut{background:repeating-linear-gradient(135deg,var(--surface2) 0 5px,var(--divider) 5px 7px)}
+.tlx-zbar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:-4px 0 8px;font-size:13px;color:var(--muted)}
+.tlx-zbar b{color:var(--text);font-weight:600}
+.tlx-zt{flex:1 1 260px}
+.tlx-zbtn{display:flex;gap:4px;align-items:center}
+.tlx-zbtn .btn.icon{width:36px;height:36px}
+.tlx-zbtn .btn.icon svg{width:19px;height:19px}
+.tlx-zbtn .btn.sec{min-height:36px}
+@media (hover:none){ .tlx-zh{display:none} }
+.tlx-brush{position:absolute;top:-3px;bottom:-3px;background:color-mix(in srgb,var(--info) 18%,transparent);border:1px solid var(--info);border-radius:3px;pointer-events:none}
 .tlx-gap{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:var(--surface)}
 .tlx-chart{position:relative;height:100px;margin-top:8px}
 .tlx-chart svg{display:block;width:100%;height:100%;overflow:visible}
@@ -385,7 +401,8 @@ h3.sub{font-size:14.5px;font-weight:600;margin-bottom:8px}
 .tt-r{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:7px;align-items:start;padding:3px 0}
 .tt-r svg{width:16px;height:16px}
 .tt-v{font-weight:500}
-.tt-n{color:var(--muted);font-size:12px;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-top:1px}
+.tt-n{color:var(--muted);font-size:12px;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-top:1px;text-align:right}
+.tt-n small{display:block;font-size:11px;opacity:.8}
 .tt-f{color:var(--muted);font-size:11.5px;margin-top:5px;border-top:1px solid var(--divider);padding-top:5px}
 .tlx-axis{position:relative;height:22px;margin-top:4px;font-family:var(--mono);font-size:11.5px;color:var(--muted)}
 .tlx-axis span{position:absolute;top:2px;white-space:nowrap}
@@ -647,8 +664,8 @@ input[role="switch"]:checked::after{transform:translateX(18px)}
       <div class="sw-row"><label style="cursor:default">Уведомления браузера</label><span class="pill" id="nPill"></span><button class="btn sec" id="nAllow2">Разрешить уведомления</button></div>
       <div class="sw-row"><label for="fPopup"><input type="checkbox" role="switch" id="fPopup">Алерт поверх страницы</label></div>
       <div class="sw-row"><label for="fControls"><input type="checkbox" role="switch" id="fControls">Показывать контрольные сайты</label></div>
-      <div class="sw-row"><label for="fGlobal"><input type="checkbox" role="switch" id="fGlobal">При сбое проверять из других сетей (Globalping)</label>
-        <span class="muted" style="font-size:12.5px;flex:1 1 100%">Во внешний сервис уходит только имя сайта. Внутренние адреса не отправляются.</span></div>
+      <div class="sw-row"><label for="fGlobal"><input type="checkbox" role="switch" id="fGlobal">Внешние сервисы: проверка из других сетей (Globalping) и место точек (RIPEstat)</label>
+        <span class="muted" style="font-size:12.5px;flex:1 1 100%">В Globalping при сбое уходит только имя сайта, в RIPEstat — внешние IP-адреса монитора и агентов, чтобы показать провайдера и город. Внутренние адреса не отправляются никуда.</span></div>
       <div class="sw-row"><label for="fTrace"><input type="checkbox" role="switch" id="fTrace">При сбое делать трассировку маршрута</label></div>
       <h3 class="set-sub">Дополнительные проверки <span class="muted" style="font-weight:400;font-size:13px">— дают предупреждение, а не тревогу</span></h3>
       <div class="sw-row"><label for="fQuic"><input type="checkbox" role="switch" id="fQuic">Проверять HTTP/3 (QUIC)</label>
@@ -658,7 +675,11 @@ input[role="switch"]:checked::after{transform:translateX(18px)}
       <div class="sw-row"><label for="fChanged"><input type="checkbox" role="switch" id="fChanged">Сверять ответ с обычным (заголовок и размер страницы)</label></div>
       <div class="fields"><div class="field"><label for="fSlow">Замедление: скорость ниже, кбит/с (0 — не проверять)</label><input id="fSlow" type="number" min="0" max="1000000" inputmode="numeric"></div></div>
       <h3 class="set-sub" id="agSec">Точки проверки — агенты <span class="muted" style="font-weight:400;font-size:13px">— те же ресурсы из других сетей</span></h3>
-      <div class="fields"><div class="field"><label for="fSite">Как называть эту точку (где стоит сервер)</label><input id="fSite" maxlength="40" placeholder="например, Главный офис" style="font-family:var(--sans)"></div></div>
+      <div class="fields">
+        <div class="field"><label for="fSite">Как называть эту точку (где стоит сервер)</label><input id="fSite" maxlength="40" placeholder="например, Главный офис" style="font-family:var(--sans)"></div>
+        <div class="field" style="grid-column:1/-1"><label for="fPlace">Где она: провайдер и город</label>
+          <div class="pl-row"><input id="fPlace" maxlength="60" style="font-family:var(--sans)"><button type="button" class="btn sec" id="fLocate">Определить по IP</button></div></div>
+      </div>
       <div class="ag-list" id="agList"></div>
       <div class="ag-tok" id="agTok" hidden></div>
       <div class="add-row" style="align-items:flex-end">
@@ -738,7 +759,12 @@ var P = {
   lock:'<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
   key:'<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/>',
   copy:'<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
-  zap:'<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>'
+  zap:'<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
+  pin:'<path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
+  zin:'<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4M8 11h6M11 8v6"/>',
+  zout:'<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4M8 11h6"/>',
+  chl:'<path d="M15 6l-6 6 6 6"/>',
+  chr:'<path d="M9 6l6 6-6 6"/>'
 };
 var ic = function(n, sw){ return '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="'+(sw||2.2)+'" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+P[n]+'</svg>'; };
 
@@ -924,25 +950,37 @@ var SHORT = {DNS:'нет DNS', DNS_SPOOF:'подмена DNS', IP_BLOCK:'бло�
   HTTP_ERROR:'ошибка HTTP', HTTP_STUB:'заглушка', TLS_SLOW:'замедление', TLS_ERROR:'ошибка TLS'};
 var shortLbl = function(st){ return SHORT[st] || lbl(st); };
 function srcState(x){ return x.status == null ? 'off' : GOOD[x.status] ? 'ok' : x.status === 'PENDING' ? 'off' : 'bad'; }
+/* где стоит точка: полностью «Провайдер · Москва», коротко — «Москва» */
+function placeShort(p){
+  p = p || ''; var i = p.lastIndexOf(' · ');
+  if (i >= 0) { p = p.slice(i + 3); var c = p.indexOf(', '); if (c > 0) p = p.slice(0, c); }   // «Франкфурт-на-Майне, Германия» → город
+  return p.length > 26 ? p.slice(0, 25) + '…' : p;
+}
+function placeOf(src){
+  if (!src) return S.site_place || '';
+  var a = (S.agents || []).filter(function(x){ return x.id === src; })[0];
+  return a ? a.place || '' : '';
+}
 function pointsHtml(t){
   var seen = {}; (S.agents || []).forEach(function(a){ if (a.last_seen) seen[a.id] = 1; });
   var src = (t.sources || []).filter(function(x){ return seen[x.aid]; });
   if (!src.length) return '';
   var site = (S.settings && S.settings.site_name) || 'Сервер';
-  var me = {name: site, status: t.status, label: lbl(t.status), ms: t.ms, detail: t.detail, me: true};
+  var me = {name: site, place: S.site_place || '', status: t.status, label: lbl(t.status), ms: t.ms, detail: t.detail, me: true};
+  var pl = function(x){ return x.place ? ' <span class="pl">'+esc(placeShort(x.place))+'</span>' : ''; };
   var chip = function(x){
     var st = x.me ? (isGood(x) ? 'ok' : isPend(x) ? 'off' : 'bad') : srcState(x);
     var tail = st === 'ok' ? (x.ms != null ? '<span class="ms">'+x.ms+' мс</span>' : '') :
       st === 'bad' ? '<span class="pw">· '+esc(shortLbl(x.status))+'</span>' :
       '<span class="pw">· '+(x.me ? 'первая проверка' : !x.online ? 'не на связи' : 'ждём данных')+'</span>';
-    var tip = x.name + ': ' + (st === 'off' ? (x.me ? 'первая проверка' : !x.online ? 'агент не на связи' : 'агент ещё не прислал результат') : lbl(x.status) + (x.detail ? ' — ' + x.detail : '')) +
+    var tip = x.name + (x.place ? ' (' + x.place + ')' : '') + ': ' + (st === 'off' ? (x.me ? 'первая проверка' : !x.online ? 'агент не на связи' : 'агент ещё не прислал результат') : lbl(x.status) + (x.detail ? ' — ' + x.detail : '')) +
       (x.mode === 'nonet' ? ' (у точки нет интернета)' : x.mode === 'whitelist' ? ' (у точки режим белых списков)' : '');
-    return '<li class="pt '+st+'" title="'+esc(tip)+'">'+(st === 'ok' ? ic('check') : st === 'bad' ? ic('x') : ic('cloudoff'))+esc(x.name)+tail+'</li>';
+    return '<li class="pt '+st+'" title="'+esc(tip)+'">'+(st === 'ok' ? ic('check') : st === 'bad' ? ic('x') : ic('cloudoff'))+esc(x.name)+pl(x)+tail+'</li>';
   };
   var live = src.filter(function(x){ return srcState(x) !== 'off'; }), off = src.filter(function(x){ return srcState(x) === 'off'; });
   var allOk = isGood(me) && live.every(function(x){ return srcState(x) === 'ok'; });
   if (allOk) return '<div class="r-pts quiet"><div class="pts-ok">'+ic('check')+'<span>' + (live.length ? 'Открывается из всех точек: ' : 'Открывается: ') +
-    [me].concat(live).map(function(x){ return esc(x.name) + (x.ms != null ? ' <span class="mono">'+x.ms+' мс</span>' : ''); }).join(' · ') +
+    [me].concat(live).map(function(x){ return '<span title="'+esc(x.place || '')+'">'+esc(x.name) + (x.place ? ' ('+esc(placeShort(x.place))+')' : '') + '</span>' + (x.ms != null ? ' <span class="mono">'+x.ms+' мс</span>' : ''); }).join(' · ') +
     (off.length ? ' · <span title="Агент не на связи или ещё не прислал результат">нет данных: ' + off.map(function(x){ return '«' + esc(x.name) + '»'; }).join(', ') + '</span>' : '') + '</span></div></div>';
   var html = '<ul class="pts" aria-label="Проверка из разных точек"><li class="lk">Из точек:</li>' + chip(me) + src.map(chip).join('') + '</ul>';
   if (t.cross) html += '<div class="cross '+(t.cross.kind === 'all' ? 'all' : 'some')+'">'+ic('tri')+'<span>'+esc(t.cross.text)+'</span></div>';
@@ -1009,7 +1047,7 @@ function renderList(){
     return rank(a[0]) - rank(b[0]) || (rank(a[0]) === 0 ? a[0].since - b[0].since : 0) || a[1] - b[1];
   }).map(function(x){ return x[0]; });
   var minute = Math.floor(now() / 60000);
-  var sig = JSON.stringify([minute, admin(), S.settings.interval, sorted.map(function(t){ return [t.id, t.name, t.status, t.detail, t.ms, t.since, t.spark, t.diag_running, t.warn, t.h3, t.kbps && Math.round(Math.log(t.kbps) * 4), t.layers, t.cross, t.boost, (t.sources || []).map(function(x){ return [x.name, x.online, x.status, x.ms && Math.round(x.ms / 50), x.detail, x.layers, x.mode]; })]; }), S.settings.site_name, (S.agents || []).map(function(a){ return !!a.last_seen; })]);
+  var sig = JSON.stringify([minute, admin(), S.settings.interval, sorted.map(function(t){ return [t.id, t.name, t.status, t.detail, t.ms, t.since, t.spark, t.diag_running, t.warn, t.h3, t.kbps && Math.round(Math.log(t.kbps) * 4), t.layers, t.cross, t.boost, (t.sources || []).map(function(x){ return [x.name, x.place, x.online, x.status, x.ms && Math.round(x.ms / 50), x.detail, x.layers, x.mode]; })]; }), S.settings.site_name, S.site_place, (S.agents || []).map(function(a){ return !!a.last_seen; })]);
   $('cntPill').textContent = u.length;
   var nb = u.filter(isBad).length;
   $('failPill').hidden = !nb; $('failPill').textContent = nb + ' ' + pl(nb,'сбой','сбоя','сбоев');
@@ -1319,6 +1357,8 @@ function toast(title, text){
 var hId = null, hRange = ls.get('tspu.hRange', 'day'), hOpener = null;
 if (!/^(hour|6h|day|week)$/.test(hRange)) hRange = 'day';
 var hH = null, hTl = null, hRows = null, hSer = 0, hHover = null, hSel = null, hRaw = null, hRefresh = null, hBadOnly = false, hTouch = false, hPtr = false;
+var hZoom = null, hDrag = null, hNoClick = false;   // увеличенный участок шкалы {from, to}; выделение мышью
+var RSPAN = {hour: 3600e3, '6h': 21600e3, day: 86400e3, week: 604800e3}, RORDER = ['hour', '6h', 'day', 'week'];
 // состояние отрезка шкалы: класс, иконка, цвет текста, подпись
 var TLS = {
   ok:   ['s-ok',   'check', 'c-ok',    'доступен'],
@@ -1328,12 +1368,13 @@ var TLS = {
   fut:  ['s-fut',  'dot',   'c-muted', 'ещё не наступило']
 };
 var hq = function(){ return '?id=' + encodeURIComponent(hId); };
-var tfmt = function(ms){ return hRange === 'hour' || hRange === '6h' ? hms(ms) : hm(ms); };
+var tfmt = function(ms){ return hTl && hTl.step < 60000 ? hms(ms) : hm(ms); };
+var spanTxt = function(ms){ return ms < 60e3 ? Math.round(ms / 1000) + ' с' : ms < 3600e3 ? Math.round(ms / 60e3) + ' мин' : ms < 86400e3 ? +(ms / 3600e3).toFixed(1) + ' ч' : +(ms / 86400e3).toFixed(1) + ' дн'; };
 var isoLocal = function(ms){ var d = new Date(ms); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + hms(ms); };
 
 function openHist(id, opener){
   hId = id; hOpener = opener || document.activeElement;
-  hSel = null; hRaw = null; hHover = null; hSer = 0; hH = hTl = null;
+  hSel = null; hRaw = null; hHover = null; hSer = 0; hH = hTl = null; hZoom = null;
   $('histScrim').hidden = false;
   $('hBody').innerHTML =
     '<div id="hTiles"><div class="muted">Загрузка…</div></div>' +
@@ -1372,8 +1413,9 @@ function loadHist(full){
   $('hCsv').href = 'api/history.csv' + q;
   if (full) { $('hTiles').innerHTML = $('tlPlot').innerHTML = '<div class="muted">Загрузка…</div>'; $('incBox').innerHTML = ''; }
   renderTlBoost();
-  Promise.all([api('api/history' + q), api('api/timeline' + q)]).then(function(r){
-    if (hId !== id || hRange !== rng) return;
+  var z = hZoom;
+  Promise.all([api('api/history' + q), api('api/timeline' + q + (z ? '&from=' + z.from + '&to=' + z.to : ''))]).then(function(r){
+    if (hId !== id || hRange !== rng || hZoom !== z) return;
     hH = r[0]; hTl = r[1];
     renderTiles(); renderTl(); renderInc();
     if (full) loadDiag();
@@ -1383,6 +1425,35 @@ function loadHist(full){
     if (full) $('tlPlot').innerHTML = '<div class="c-bad">Не удалось загрузить историю.</div>';
     schedHist();
   });
+}
+/* увеличение: только шкала, плитки и сбои остаются за весь период */
+function loadTl(){
+  var id = hId, z = hZoom;
+  hHover = null;
+  api('api/timeline' + hq() + '&range=' + hRange + (z ? '&from=' + z.from + '&to=' + z.to : '')).then(function(tl){
+    if (hId !== id || hZoom !== z) return;
+    hTl = tl; renderTl();
+    var p = $('tlPlot').querySelector('.tlx-plot'); if (p && document.activeElement === document.body) p.focus({preventScroll: true});
+  });
+}
+function zoomTo(a, b){
+  if (b - a >= RSPAN[hRange]) { hZoom = null; loadTl(); return; }
+  var now = Date.now();
+  if (b > now + 60e3) { a -= b - now - 60e3; b = now + 60e3; }    // в будущее не уезжаем
+  hZoom = {from: Math.round(a), to: Math.round(b)}; loadTl();
+}
+function zoomBy(k, center){
+  var tl = hTl, span = tl.to - tl.from, c = center != null ? center : tl.from + span / 2;
+  if (k > 1 && !hZoom) {                     // уменьшить весь период — следующий период побольше
+    var n = RORDER.indexOf(hRange); if (n < RORDER.length - 1) { hRange = RORDER[n + 1]; ls.set('tspu.hRange', hRange); loadHist(true); }
+    return;
+  }
+  var ns = Math.max(120e3, span * k);
+  zoomTo(c - ns / 2, c + ns / 2);
+}
+function hoverCenter(){
+  var tl = hTl, i = hHover != null ? hHover : (hSel != null && hSel >= tl.from && hSel < tl.to ? Math.floor((hSel - tl.from) / tl.step) : null);
+  return i == null ? null : tl.from + (i + .5) * tl.step;
 }
 function schedHist(){
   clearTimeout(hRefresh);
@@ -1439,19 +1510,20 @@ function niceMax(v){
 }
 function tlTicks(w){
   var tl = hTl, span = tl.to - tl.from, out = [];
-  if (hRange === 'week') {
+  if (hRange === 'week' && !tl.zoom) {
     for (var d = tl.from; d < tl.to; d += 86400000) {
       var dd = new Date(d);
       out.push({t: d + 43200000, l: WD[dd.getDay()] + (w / 7 >= 70 ? ' ' + ddmm(d) : ''), mid: true});
     }
     return out;
   }
-  var steps = {hour: [300e3, 600e3, 900e3, 1800e3], '6h': [1800e3, 3600e3, 7200e3, 10800e3], day: [10800e3, 21600e3, 43200e3]}[hRange];
+  var steps = [10e3, 15e3, 30e3, 60e3, 120e3, 300e3, 600e3, 900e3, 1800e3, 3600e3, 7200e3, 10800e3, 21600e3, 43200e3, 86400e3];
   var S0 = steps[steps.length - 1];
-  for (var k = 0; k < steps.length; k++) if (w * steps[k] / span >= 64) { S0 = steps[k]; break; }
-  var o = -new Date(tl.from).getTimezoneOffset() * 60000;
+  for (var k = 0; k < steps.length; k++) if (w * steps[k] / span >= (steps[k] < 60e3 ? 72 : 64)) { S0 = steps[k]; break; }
+  var o = -new Date(tl.from).getTimezoneOffset() * 60000, multi = new Date(tl.from).toDateString() !== new Date(tl.to - 1).toDateString();
   for (var t = Math.ceil((tl.from + o) / S0) * S0 - o; t <= tl.to; t += S0) {
-    out.push({t: t, l: (t === tl.to && hRange === 'day') ? '24:00' : hm(t)});
+    var mid = (t + o) % 86400000 === 0;
+    out.push({t: t, l: (t === tl.to && hRange === 'day' && !tl.zoom) ? '24:00' : S0 < 60e3 ? hms(t) : (mid && multi) ? ddmm(t) : hm(t)});
   }
   return out;
 }
@@ -1472,9 +1544,10 @@ function renderTl(){
       segs += '<span class="'+TLS[s][0]+'" style="left:'+pc(i)+';width:'+pc(j - i)+'"></span>';
       i = j;
     }
-    if (hRange === 'week') for (var d = 1; d < 7; d++) segs += '<i class="tlx-gap" style="left:'+pc(d * 48)+'"></i>';
+    if (hRange === 'week' && !tl.zoom) for (var d = 1; d < 7; d++) segs += '<i class="tlx-gap" style="left:'+pc(d * 48)+'"></i>';
     var al = r.p.name + ': ' + (nBad || nPart ? 'периодов недоступности ' + nBad + ', с частичными сбоями ' + nPart : 'сбоев нет');
-    names += '<div class="tlx-nm" title="'+esc(r.p.name)+'">'+esc(r.p.name)+'</div>';
+    names += '<div class="tlx-nm" title="'+esc(r.p.name + (r.p.place ? ' — ' + r.p.place : ''))+'"><span>'+esc(r.p.name)+'</span>' +
+      (r.p.place ? '<small>'+esc(placeShort(r.p.place))+'</small>' : '') + '</div>';
     strips += '<div class="tlx-strip" role="img" aria-label="'+esc(al)+'">'+segs+'</div>';
   });
 
@@ -1504,14 +1577,22 @@ function renderTl(){
     return '<span style="left:'+x.toFixed(3)+'%;transform:translateX('+tr+')">'+esc(k.l)+'</span>';
   }).join('');
 
+  var zt = tl.zoom ? 'Участок ' + (new Date(tl.from).toDateString() !== new Date().toDateString() ? ddmm(tl.from) + ' ' : '') +
+    tfmt(tl.from) + '–' + tfmt(tl.to) + ' (' + spanTxt(tl.to - tl.from) + ')' : 'Весь период';
+  var zb = function(z, ico, label, dis){ return '<button type="button" class="btn ghost icon" data-z="'+z+'" aria-label="'+label+'" title="'+label+'"'+(dis ? ' disabled' : '')+'>'+ic(ico)+'</button>'; };
   box.innerHTML =
+    '<div class="tlx-zbar"><span class="tlx-zt"><b>'+esc(zt)+'</b> · отрезки по '+spanTxt(tl.step) +
+      '<span class="tlx-zh"> · выделите участок мышью, чтобы увеличить</span></span>' +
+      '<span class="tlx-zbtn">' + (tl.zoom ? zb('left', 'chl', 'Раньше') : '') +
+      zb('out', 'zout', 'Уменьшить', !tl.zoom && hRange === 'week') + zb('in', 'zin', 'Увеличить', tl.step <= 5000) +
+      (tl.zoom ? zb('right', 'chr', 'Позже', tl.to > tl.now) + '<button type="button" class="btn sec" data-z="reset">Весь период</button>' : '') + '</span></div>' +
     '<div class="tlx">' +
       '<div class="tlx-names">' + names + '<div class="tlx-yl" aria-hidden="true">'+ylab+'</div></div>' +
       '<div class="tlx-plot" tabindex="0" role="group" aria-label="Шкала по времени: наведите или выберите стрелками отрезок, Enter — список проверок" aria-describedby="tlTip">' +
         '<div class="tlx-rows">'+strips+'</div>' +
         '<div class="tlx-chart"><svg viewBox="0 0 '+nb+' '+H+'" preserveAspectRatio="none" role="img" aria-label="Время отклика: '+esc(r.p.name)+', до '+maxv+' мс">' +
           bands + '<g class="grid">'+grid+'</g><path d="'+path+'" class="ln"/></svg><i class="tlx-dot" hidden></i></div>' +
-        '<div class="tlx-cross" hidden></div><div class="tlx-sel" hidden></div>' +
+        '<div class="tlx-cross" hidden></div><div class="tlx-sel" hidden></div><div class="tlx-brush" hidden></div>' +
         '<div class="tlx-tip" id="tlTip" role="status" aria-live="polite" hidden></div>' +
       '</div>' +
       '<div></div><div class="tlx-axis" aria-hidden="true">'+axis+'</div>' +
@@ -1522,11 +1603,48 @@ function renderTl(){
       '<span><i class="ln-key"></i>отклик</span></div>' +
       (hRows.length > 1 ? '<label class="tlx-ser">Отклик на графике: <select id="tlSer">' + hRows.map(function(x, k){ return '<option value="'+k+'"'+(k === hSer ? ' selected' : '')+'>'+esc(x.p.name)+'</option>'; }).join('') + '</select></label>' : '') +
     '</div>';
-  var plot = box.querySelector('.tlx-plot');
-  plot.addEventListener('pointermove', function(e){ if (e.pointerType !== 'touch') { hTouch = false; setHover(idxAt(e)); } });
-  plot.addEventListener('pointerdown', function(e){ hTouch = e.pointerType === 'touch'; hPtr = true; });
-  plot.addEventListener('pointerleave', function(e){ if (e.pointerType !== 'touch' && !plot.matches(':focus-visible')) setHover(null); });
-  plot.addEventListener('click', function(e){ hPtr = false; var i = idxAt(e); setHover(i); selectBucket(i); });
+  var plot = box.querySelector('.tlx-plot'), brush = plot.querySelector('.tlx-brush');
+  var xAt = function(cx){ var rc = plot.querySelector('.tlx-rows').getBoundingClientRect(); return Math.max(0, Math.min(rc.width, cx - rc.left)); };
+  plot.addEventListener('pointermove', function(e){
+    if (e.pointerType === 'touch') return;
+    hTouch = false;
+    if (hDrag) {
+      var x = xAt(e.clientX);
+      if (Math.abs(x - hDrag.x0) > 6) hDrag.moved = true;
+      if (hDrag.moved) {
+        brush.hidden = false; brush.style.left = Math.min(x, hDrag.x0) + 'px'; brush.style.width = Math.abs(x - hDrag.x0) + 'px';
+        setHover(null); return;
+      }
+    }
+    setHover(idxAt(e));
+  });
+  plot.addEventListener('pointerdown', function(e){
+    hTouch = e.pointerType === 'touch'; hPtr = true;
+    if (e.pointerType !== 'touch' && e.button === 0) { hDrag = {x0: xAt(e.clientX), moved: false}; try { plot.setPointerCapture(e.pointerId); } catch (x) {} }
+  });
+  plot.addEventListener('pointerup', function(e){
+    var d = hDrag; hDrag = null; brush.hidden = true;
+    if (!d || !d.moved) return;
+    hNoClick = true;                         // это было выделение, а не щелчок
+    var w = plot.querySelector('.tlx-rows').getBoundingClientRect().width, x = xAt(e.clientX), span = tl.to - tl.from;
+    var a = tl.from + Math.min(x, d.x0) / w * span, b = tl.from + Math.max(x, d.x0) / w * span;
+    zoomTo(a, Math.max(b, a + 120e3));
+  });
+  plot.addEventListener('pointercancel', function(){ hDrag = null; brush.hidden = true; });
+  plot.addEventListener('pointerleave', function(e){ if (e.pointerType !== 'touch' && !hDrag && !plot.matches(':focus-visible')) setHover(null); });
+  plot.addEventListener('click', function(e){
+    hPtr = false;
+    if (hNoClick) { hNoClick = false; return; }
+    var i = idxAt(e); setHover(i); selectBucket(i);
+  });
+  box.querySelector('.tlx-zbar').addEventListener('click', function(e){
+    var b = e.target.closest('button[data-z]'); if (!b || b.disabled) return;
+    var z = b.dataset.z, span = tl.to - tl.from;
+    if (z === 'reset') { hZoom = null; loadTl(); }
+    else if (z === 'in') zoomBy(1 / 4, hoverCenter());
+    else if (z === 'out') zoomBy(4, hoverCenter());
+    else zoomTo(tl.from + (z === 'left' ? -1 : 1) * span / 2, tl.to + (z === 'left' ? -1 : 1) * span / 2);
+  });
   plot.addEventListener('focus', function(){ if (!hPtr && hHover == null) setHover(hSel != null && hSel >= tl.from && hSel < tl.to ? Math.floor((hSel - tl.from) / tl.step) : lastIdx()); });
   plot.addEventListener('blur', function(){ if (!hTouch) setHover(null); });
   plot.addEventListener('keydown', function(e){
@@ -1536,6 +1654,9 @@ function renderTl(){
     else if (k === 'Home') i = 0;
     else if (k === 'End') i = lastIdx();
     else if (k === 'Enter' || k === ' ') { e.preventDefault(); selectBucket(i); return; }
+    else if (k === '+' || k === '=') { e.preventDefault(); if (tl.step > 5000) zoomBy(1 / 4, tl.from + (i + .5) * tl.step); return; }
+    else if (k === '-' || k === '_') { e.preventDefault(); zoomBy(4, tl.from + (i + .5) * tl.step); return; }
+    else if (k === '0' && hZoom) { e.preventDefault(); hZoom = null; loadTl(); return; }
     else return;
     e.preventDefault(); setHover(Math.max(0, Math.min(nb - 1, i)));
   });
@@ -1555,7 +1676,8 @@ function idxAt(e){
 }
 function bucketTitle(i){
   var tl = hTl, a = tl.from + i * tl.step, b = a + tl.step;
-  return (hRange === 'week' ? WD[new Date(a).getDay()] + ' ' + ddmm(a) + ', ' : '') + tfmt(a) + '–' + tfmt(b);
+  var day = (hRange === 'week' && !tl.zoom) || new Date(a).toDateString() !== new Date().toDateString();
+  return (day ? WD[new Date(a).getDay()] + ' ' + ddmm(a) + ', ' : '') + tfmt(a) + '–' + tfmt(b);
 }
 function cellText(x){
   var c = x.c, lab = function(st){ return (hTl.labels && hTl.labels[st]) || lbl(st) || st; };
@@ -1580,7 +1702,8 @@ function setHover(i){
   if (allFut) html += '<div class="muted">ещё не наступило</div>';
   else html += hRows.map(function(r){
     var st = r.st[i], k = TLS[st.s];
-    return '<div class="tt-r"><span class="'+k[2]+'">'+ic(k[1])+'</span><span class="tt-v">'+esc(cellText(st))+'</span><span class="tt-n">'+esc(r.p.name)+'</span></div>';
+    return '<div class="tt-r"><span class="'+k[2]+'">'+ic(k[1])+'</span><span class="tt-v">'+esc(cellText(st))+'</span><span class="tt-n">'+esc(r.p.name)+
+      (r.p.place ? '<small>'+esc(placeShort(r.p.place))+'</small>' : '')+'</span></div>';
   }).join('') + (hTouch ? '' : '<div class="tt-f">Нажмите — список проверок за этот отрезок</div>');
   if (hTouch) {
     // на телефоне палец закрыл бы подсказку — показываем её под шкалой
@@ -1661,7 +1784,7 @@ function renderRaw(){
       shown.map(function(x){
         var g = GOOD[x.status];
         return '<tr'+(g ? '' : ' class="bad"')+'><td class="mono">'+(days ? ddmm(x.t) + ' ' : '')+hms(x.t)+'</td>' +
-          (multi ? '<td>'+esc(x.name)+'</td>' : '') +
+          (multi ? '<td>'+esc(x.name)+(x.place ? '<div class="raw-det">'+esc(x.place)+'</div>' : '')+'</td>' : '') +
           '<td><span class="'+(g ? 'c-ok' : 'c-bad')+' rs">'+ic(g ? 'check' : 'bad')+esc(x.label)+'</span>' +
             (g ? '' : '<span class="code">'+esc(x.status)+'</span>') +
             (x.detail ? '<div class="raw-det mono">'+esc(x.detail)+'</div>' : '') + '</td>' +
@@ -1799,9 +1922,9 @@ function renderDiag(d){
     if (g && !g.ok) html += '<div class="diag-row"><b>Из других сетей</b> <span class="muted">'+esc(g.error)+'</span></div>';
     else if (g) {
       html += '<div class="diag-row"><b>Из других сетей</b> Россия '+g.ru_ok+' из '+g.ru_total+' · за рубежом '+g.fo_ok+' из '+g.fo_total +
-        '<div class="tbl-wrap"><table><thead><tr><th>Точка</th><th>Сеть</th><th>Результат</th></tr></thead><tbody>' +
+        '<div class="tbl-wrap"><table><thead><tr><th>Где</th><th>Провайдер</th><th>Результат</th></tr></thead><tbody>' +
         g.probes.map(function(p){
-          return '<tr><td>'+esc((p.city ? p.city + ', ' : '') + p.country)+'</td><td>'+esc(p.network || '')+(p.asn ? ' <span class="code">AS'+p.asn+'</span>' : '')+'</td>' +
+          return '<tr><td>'+esc(p.place || ((p.city ? p.city + ', ' : '') + p.country))+'</td><td title="'+esc(p.network || '')+'">'+esc(p.net || p.network || '')+(p.asn ? ' <span class="code">AS'+p.asn+'</span>' : '')+'</td>' +
             '<td>'+(p.ok ? '<span class="c-ok">открывается</span> <span class="mono muted">HTTP '+p.code+(p.ms != null ? ' · '+p.ms+' мс' : '')+'</span>' : '<span class="c-bad">не открывается</span> <span class="mono muted" style="font-size:12px">'+esc(p.error)+'</span>')+'</td></tr>';
         }).join('') + '</tbody></table></div></div>';
     }
@@ -1817,8 +1940,8 @@ function renderDiag(d){
   };
 }
 $('hRng').onclick = function(e){
-  var b = e.target.closest('button[data-r]'); if (!b || b.dataset.r === hRange) return;
-  hRange = b.dataset.r; ls.set('tspu.hRange', hRange); hHover = null; loadHist(true);
+  var b = e.target.closest('button[data-r]'); if (!b || (b.dataset.r === hRange && !hZoom)) return;
+  hRange = b.dataset.r; ls.set('tspu.hRange', hRange); hHover = null; hZoom = null; loadHist(true);
 };
 $('hBoost').onclick = function(){ openBoost(hId, this); };
 $('hClose').onclick = closeHist;
@@ -1839,6 +1962,7 @@ function loadAgents(){
 }
 function renderAgents(r){
   var list = r.agents || [];
+  if (r.site && !$('fPlace').value && r.site.place_auto) $('fPlace').placeholder = r.site.place_auto + ' (определено по IP)';
   if (!list.length) { $('agList').innerHTML = '<div class="muted" style="font-size:13.5px">Агентов пока нет.</div>'; return; }
   $('agList').innerHTML = list.map(function(a){
     var meta = [];
@@ -1846,26 +1970,37 @@ function renderAgents(r){
     if (a.ip) meta.push('адрес ' + esc(a.ip));
     if (a.mode === 'nonet') meta.push('<span class="c-net">у точки нет интернета</span>');
     if (a.mode === 'whitelist') meta.push('<span class="c-warn">у точки режим белых списков</span>');
+    var nInt = (r.internal || []).length;
+    if (a.private) meta.push('проверяет и внутренние адреса — на самом агенте должно быть разрешено: AGENT_PRIVATE=1 или --private');
+    else if (nInt) meta.push('внутренние адреса (' + nInt + ') не проверяет');
     meta.push('добавлен ' + ddmm(a.created));
+    var place = a.place || a.place_auto;
     return '<div class="ag" data-id="'+esc(a.id)+'"><span class="ag-n">'+esc(a.name)+'</span>' +
       '<span class="pill '+(a.online ? 'ok' : a.last_seen ? 'warn' : '')+'">'+esc(agWhen(a))+'</span>' +
+      (place ? '<span class="ag-pl" title="'+(a.place ? 'указано вручную' : 'определено по IP')+'">'+esc(place)+'</span>' : '') +
       '<div class="ag-a"><label title="Поднимать тревогу, когда ресурс не открывается у этой точки"><input type="checkbox" role="switch" data-ag="alert"'+(a.alert ? ' checked' : '')+'>Тревога по его сбоям</label>' +
+      '<label title="Проверять ли адреса локальной сети. Включайте для агента в вашей сети или в филиале с VPN; агенту на VPS — не нужно"><input type="checkbox" role="switch" data-ag="private"'+(a.private ? ' checked' : '')+'>Внутренние адреса</label>' +
+      '<button type="button" class="btn ghost" data-ag="place">'+ic('pin')+'Где стоит</button>' +
       '<button type="button" class="btn ghost" data-ag="rename">'+ic('pencil')+'Переименовать</button>' +
       '<button type="button" class="btn ghost" data-ag="token">'+ic('key')+'Новый ключ</button>' +
       '<button type="button" class="btn ghost" data-ag="remove">'+ic('trash')+'Удалить</button></div>' +
       '<div class="ag-m">'+meta.join(' · ')+'</div></div>';
   }).join('');
 }
+function agPrivHint(how){
+  return '<p class="muted">Адреса локальной сети (10.x, 192.168.x…) агент не проверяет — так агент на VPS не полезет во внутреннюю сеть хостера. ' +
+    'Если агент стоит в вашей сети или в филиале с VPN до офиса и должен проверять внутренние ресурсы, добавьте ' + how + ' и включите у агента «Внутренние адреса».</p>';
+}
 function agHow(tab, url, tok){
   if (tab === 'win') return '<p>1. Скачайте <b>tspu-agent.exe</b> из <a href="https://github.com/vyalu/tspu-monitor/releases/latest" target="_blank" rel="noopener">последнего релиза</a> и положите в отдельную папку, например <span class="mono">C:\\tspu-agent</span>.</p>' +
     '<p>2. Откройте командную строку <b>от имени администратора</b> в этой папке. Сначала разовая проверка, потом установка в автозапуск:</p>' +
     '<pre>tspu-agent.exe --server ' + esc(url) + ' --token ' + esc(tok) + ' --once\ntspu-agent.exe --server ' + esc(url) + ' --token ' + esc(tok) + ' --install</pre>' +
-    '<p class="muted">Агент запустится сразу и будет стартовать вместе с Windows. Журнал — tspu-agent.log в той же папке. Windows может предупредить, что программа без подписи: «Подробнее» → «Выполнить в любом случае».</p>';
+    '<p class="muted">Агент запустится сразу и будет стартовать вместе с Windows. Журнал — tspu-agent.log в той же папке. Windows может предупредить, что программа без подписи: «Подробнее» → «Выполнить в любом случае».</p>' + agPrivHint('<span class="mono">--private</span> к обеим командам');
   if (tab === 'py') return '<p>Нужен Python 3.10 или новее, сторонние библиотеки не нужны:</p>' +
-    '<pre>git clone https://github.com/vyalu/tspu-monitor.git\npython3 tspu-monitor/app/agent.py --server ' + esc(url) + ' --token ' + esc(tok) + '</pre>';
+    '<pre>git clone https://github.com/vyalu/tspu-monitor.git\npython3 tspu-monitor/app/agent.py --server ' + esc(url) + ' --token ' + esc(tok) + '</pre>' + agPrivHint('<span class="mono">--private</span> к команде');
   return '<p>На Linux-сервере в сети агента (нужны git и Docker):</p>' +
     '<pre>git clone https://github.com/vyalu/tspu-monitor.git &amp;&amp; cd tspu-monitor\nprintf \'SERVER_URL=' + esc(url) + '\\nAGENT_TOKEN=' + esc(tok) + '\\n\' &gt; .env\nsudo docker compose -f docker-compose.agent.yml up -d --build</pre>' +
-    '<p class="muted">Проверить: <span class="mono">sudo docker logs tspu-agent</span> — должно быть «подключён к серверу».</p>';
+    '<p class="muted">Проверить: <span class="mono">sudo docker logs tspu-agent</span> — должно быть «подключён к серверу».</p>' + agPrivHint('строку <span class="mono">AGENT_PRIVATE=1</span> в файл .env');
 }
 function showToken(name, tok){
   var url = monitorUrl(), box = $('agTok');
@@ -1898,13 +2033,23 @@ $('agAdd').onclick = function(){
 };
 $('agName').addEventListener('keydown', function(e){ if (e.key === 'Enter') { e.preventDefault(); $('agAdd').click(); } });
 $('agList').addEventListener('change', function(e){
-  var el = e.target; if (el.dataset.ag !== 'alert') return;
-  var id = el.closest('.ag').dataset.id;
-  api('api/agents/update', {id: id, alert: el.checked}).then(function(){ loadAgents(); poll(); });
+  var el = e.target, k = el.dataset.ag; if (k !== 'alert' && k !== 'private') return;
+  var id = el.closest('.ag').dataset.id, body = {id: id}; body[k] = el.checked;
+  api('api/agents/update', body).then(function(){ loadAgents(); poll(); });
 });
 $('agList').addEventListener('click', function(e){
   var b = e.target.closest('button[data-ag]'); if (!b) return;
   var id = b.closest('.ag').dataset.id, a = ((agLast && agLast.agents) || []).filter(function(x){ return x.id === id; })[0]; if (!a) return;
+  if (b.dataset.ag === 'place') {
+    var v = prompt('Где стоит «' + a.name + '»: провайдер и город, например «Хостинг · Москва».\n' +
+                   'Оставьте пустым, чтобы определять по IP' + (a.place_auto ? ' (сейчас: ' + a.place_auto + ')' : '') + '.', a.place || a.place_auto || '');
+    if (v !== null) {
+      v = v.trim();
+      var save = function(){ return api('api/agents/update', {id: id, place: v === a.place_auto ? '' : v}).then(function(){ loadAgents(); poll(); }); };
+      if (!v && a.pub_ip) save().then(function(){ return api('api/locate', {id: id}); }).then(function(){ loadAgents(); poll(); }, function(e){ alert(e.message); });
+      else save();
+    }
+  }
   if (b.dataset.ag === 'rename') {
     var n = prompt('Новое название точки', a.name);
     if (n && n.trim()) api('api/agents/update', {id: id, name: n.trim()}).then(function(){ loadAgents(); poll(); });
@@ -1922,6 +2067,7 @@ function openSet(){
   $('fQuic').checked = s.quic !== false; $('fEch').checked = s.ech !== false; $('fChanged').checked = s.changed !== false;
   $('fSlow').value = s.slow_kbps != null ? s.slow_kbps : 300;
   $('fSite').value = s.site_name || 'Сервер';
+  $('fPlace').value = s.site_place || ''; $('fPlace').placeholder = 'например, Провайдер · Москва';
   $('agTok').hidden = true; $('agTok').innerHTML = ''; $('agMsg').textContent = ''; $('agAddIco').innerHTML = ic('plus');
   loadAgents(); clearInterval(agTimer); agTimer = setInterval(loadAgents, 5000);
   renderNPill();
@@ -1944,6 +2090,13 @@ $('aSave').onclick = function(){
   }).catch(function(e){ fail(e.message); });
 };
 $('sClose').onclick = closeSet; $('sCancel').onclick = closeSet;
+$('fLocate').onclick = function(){
+  var b = this; b.disabled = true; b.textContent = 'Определяю…';
+  api('api/locate', {}).then(function(r){
+    $('fPlace').value = ''; $('fPlace').placeholder = r.place + ' (определено по IP)'; b.textContent = 'Определено';
+    poll();
+  }, function(e){ b.textContent = 'Определить по IP'; alert(e.message); }).then(function(){ b.disabled = false; });
+};
 $('setScrim').addEventListener('click', function(e){ if (e.target === this) closeSet(); });
 $('testSound').onclick = alarmSound;
 $('sSave').onclick = function(){
@@ -1952,7 +2105,7 @@ $('sSave').onclick = function(){
     sound: $('fSound').checked, popup: $('fPopup').checked, controls: $('fControls').checked,
     diag_global: $('fGlobal').checked, diag_trace: $('fTrace').checked,
     quic: $('fQuic').checked, ech: $('fEch').checked, changed: $('fChanged').checked, slow_kbps: $('fSlow').value,
-    site_name: $('fSite').value.trim()
+    site_name: $('fSite').value.trim(), site_place: $('fPlace').value.trim()
   }).then(function(){ closeSet(); sigList = ''; sigCtl = ''; poll(); });
 };
 
