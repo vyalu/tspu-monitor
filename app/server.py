@@ -69,6 +69,11 @@ IP_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 DIAG_GAP = 120         # ручной запуск: не чаще раза в 2 минуты на ресурс
 DIAG_GAP_ALERT = 600   # по тревоге: не чаще раза в 10 минут на ресурс (если ресурс «мигает»)
 GP_PER_HOUR = 20       # Globalping: не больше 20 замеров в час (≈140 узлов, бесплатный лимит больше)
+DIAG_REPEAT = 600      # пока ресурс недоступен — повторять проверку из других сетей каждые 10 минут…
+DIAG_REPEAT_LONG = 1800  # …а после первого часа сбоя — каждые 30 минут
+GP_RESERVE = 4         # повторам не отдаём последние 4 замера часового лимита: они для новых тревог и ручных запусков
+REPEAT_REASON = "повтор во время сбоя"
+DIAG_NEAR = 300_000    # в списке проверок за отрезок — проверки из других сетей в пределах 5 минут от него
 
 MIN_CYCLE = 10         # проверки по кнопке — не чаще раза в 10 секунд
 MAX_BODY = 256 * 1024  # предельный размер запроса к API
@@ -1155,6 +1160,7 @@ class Monitor:
         self.geo_busy = set()
         self.diag_running = set()
         self.diag_last = {}
+        self.diag_sum = {}
         self.gp_times = []
         self.running = True
         self.user = []
@@ -1700,6 +1706,10 @@ class Monitor:
                 self._check_agents(now_ms())
             except Exception as e:
                 log("ошибка проверки агентов:", e)
+            try:
+                self._repeat_diags()
+            except Exception as e:
+                log("ошибка повтора диагностики:", e)
             if time.time() - last_purge > 3600:
                 cut = now_ms() - KEEP_DAYS * 86400_000
                 self._db("DELETE FROM checks WHERE t<?", (cut,))
@@ -2005,10 +2015,40 @@ class Monitor:
                                       out.get("status"))
         self._db("INSERT INTO diags(tid,t,reason,data) VALUES(?,?,?,?)",
                  (t["id"], t_start, reason, json.dumps(out, ensure_ascii=False)))
-        self.event("info", t["host"], "диагностика: " + out["summary"])
+        with self.lock:
+            same = self.diag_sum.get(t["id"]) == out["summary"]
+            self.diag_sum[t["id"]] = out["summary"]
+        if reason != REPEAT_REASON or not same:
+            self.event("info", t["host"], "диагностика: " + out["summary"])
         log("ДИАГНОСТИКА", t["host"], out["summary"])
         with self.lock:
             self.diag_running.discard(t["id"])
+
+    def _repeat_diags(self):
+        """Пока ресурс недоступен, повторяем проверку из других сетей: на шкале истории видно,
+        открывался ли он из других сетей в каждый момент сбоя, а не только в первую минуту."""
+        if not self.settings["diag_global"] or self.mode == "nonet":
+            return
+        now = time.time()
+        with self.lock:
+            due = []
+            for t in self.user:
+                if (not t["alerted"] or t["id"] in self.diag_running or t["scheme"] == "tcp"
+                        or t.get("internal") or not HOST_RE.match(t["host"])):
+                    continue
+                since = (t.get("since") or now_ms()) / 1000
+                gap = DIAG_REPEAT if now - since < 3600 else DIAG_REPEAT_LONG
+                last = self.diag_last.get(t["id"], 0)
+                if now - last >= gap:
+                    due.append((last, t["id"]))
+        if due and self._gp_room(GP_RESERVE):
+            self.start_diag(min(due)[1], REPEAT_REASON)      # по одному за цикл, давно не проверявшийся — первым
+
+    def _gp_room(self, reserve=0):
+        with self.lock:
+            now = time.time()
+            self.gp_times = [x for x in self.gp_times if now - x < 3600]
+            return len(self.gp_times) < GP_PER_HOUR - reserve
 
     def _gp_allow(self):
         with self.lock:
@@ -2019,23 +2059,66 @@ class Monitor:
             self.gp_times.append(now)
             return True
 
-    def diags(self, tid, limit=5):
+    @staticmethod
+    def _diag_row(t, reason, data):
+        try:
+            d = json.loads(data)
+        except Exception:
+            d = {}
+        d.update(t=t, reason=reason)
+        for p in ((d.get("global") or {}).get("probes") or []):      # и для запусков до 1.9
+            if isinstance(p, dict):
+                p.setdefault("place", geo.where(p.get("city"), p.get("country")))
+                p.setdefault("net", geo.org_short(p.get("network")))
+        return d
+
+    def diags(self, tid, limit=5, at=None):
         with self.db_lock:
-            rows = self.db.execute("SELECT t, reason, data FROM diags WHERE tid=? ORDER BY t DESC LIMIT ?",
-                                   (tid, limit)).fetchall()
-        res = []
-        for t, reason, data in rows:
-            try:
-                d = json.loads(data)
-            except Exception:
-                d = {}
-            d.update(t=t, reason=reason)
-            for p in ((d.get("global") or {}).get("probes") or []):      # и для запусков до 1.9
-                if isinstance(p, dict):
-                    p.setdefault("place", geo.where(p.get("city"), p.get("country")))
-                    p.setdefault("net", geo.org_short(p.get("network")))
-            res.append(d)
-        return dict(running=tid in self.diag_running, items=res)
+            if at is not None:
+                rows = self.db.execute("SELECT t, reason, data FROM diags WHERE tid=? AND t=?", (tid, at)).fetchall()
+            else:
+                rows = self.db.execute("SELECT t, reason, data FROM diags WHERE tid=? ORDER BY t DESC LIMIT ?",
+                                       (tid, limit)).fetchall()
+        return dict(running=tid in self.diag_running, items=[self._diag_row(*r) for r in rows], pick=at)
+
+    @staticmethod
+    def _gp_light(d):
+        """Только проверка из других сетей — для шкалы и списка проверок."""
+        g = d.get("global") or {}
+        ru, tot = g.get("ru_ok", 0), g.get("ru_total", 0)
+        st = "nd" if not g.get("ok") or not tot else "ok" if ru == tot else "bad" if ru == 0 else "part"
+        return dict(t=d["t"], reason=d.get("reason", ""), s=st, summary=d.get("summary", ""),
+                    error="" if g.get("ok") else (g.get("error") or "проверка из других сетей не запускалась"),
+                    ru=[ru, tot], fo=[g.get("fo_ok", 0), g.get("fo_total", 0)],
+                    probes=[{k: p.get(k) for k in ("place", "net", "network", "asn", "ok", "code", "ms", "error")}
+                            for p in (g.get("probes") or []) if isinstance(p, dict)])
+
+    def diag_marks(self, tid, a, b):
+        with self.db_lock:
+            rows = self.db.execute("SELECT t, reason, data FROM diags WHERE tid=? AND t>=? AND t<? ORDER BY t LIMIT 2000",
+                                   (tid, a, b)).fetchall()
+        out = []
+        for r in rows:
+            m = self._gp_light(self._diag_row(*r))
+            m.pop("probes"); m.pop("summary")
+            out.append(m)
+        return out
+
+    def diag_near(self, tid, a, b):
+        """Проверки из других сетей рядом с отрезком; если рядом нет — ближайшая до или после."""
+        with self.db_lock:
+            rows = self.db.execute("SELECT t, reason, data FROM diags WHERE tid=? AND t>=? AND t<? ORDER BY t LIMIT 6",
+                                   (tid, a - DIAG_NEAR, b + DIAG_NEAR)).fetchall()
+            near = None
+            if not rows:
+                before = self.db.execute("SELECT t, reason, data FROM diags WHERE tid=? AND t<? ORDER BY t DESC LIMIT 1",
+                                         (tid, a)).fetchone()
+                after = self.db.execute("SELECT t, reason, data FROM diags WHERE tid=? AND t>=? ORDER BY t LIMIT 1",
+                                        (tid, b)).fetchone()
+                cand = [x for x in (before, after) if x]
+                near = min(cand, key=lambda x: min(abs(x[0] - a), abs(x[0] - b))) if cand else None
+        return dict(diag=[self._gp_light(self._diag_row(*r)) for r in rows],
+                    diag_near=self._gp_light(self._diag_row(*near)) if near else None)
 
     # --- выдача
     def spark(self, tid, t_now):
@@ -2166,7 +2249,8 @@ class Monitor:
                                         round(c[3] / c[4]) if c[4] else None, c[5] if c[4] else None]
                 for c in arr]))
         return {"from": a, "to": b, "step": step, "now": now_ms(), "first_check": first, "points": out, "zoom": bool(zoom),
-                "labels": {k: v for k, v in LABELS.items() if k != PENDING}}
+                "labels": {k: v for k, v in LABELS.items() if k != PENDING},
+                "diag": self.diag_marks(tid, a, b), "diag_global": self.settings["diag_global"]}
 
     def raw_checks(self, tid, a, b):
         """Отдельные замеры за короткий промежуток — для «что было в 12:47»."""
@@ -2179,7 +2263,7 @@ class Monitor:
         places[None] = self.site_place()
         return {"from": a, "to": b, "site_name": self.settings["site_name"], "keep_days": KEEP_DAYS, "checks": [
             dict(t=t, src=src, name=name(src), place=places.get(src, ""), status=st, label=LABELS.get(st, st), ms=ms,
-                 detail=d or "") for t, st, ms, src, d in rows]}
+                 detail=d or "") for t, st, ms, src, d in rows], **self.diag_near(tid, a, b)}
 
     def history(self, tid, rng):
         a, b, _ = self.window(rng)
@@ -2421,7 +2505,11 @@ class Handler(BaseHTTPRequestHandler):
             tid = (q.get("id") or [""])[0]
             if not MON.find(tid):
                 return self._send(404, {"error": "not found"})
-            return self._send(200, MON.diags(tid))
+            try:
+                at = int(q["t"][0]) if "t" in q else None
+            except ValueError:
+                return self._send(400, {"error": "bad t"})
+            return self._send(200, MON.diags(tid, at=at))
         if path == "/api/agents":
             if not self._user():
                 return self._send(401, {"error": "auth"})

@@ -216,6 +216,16 @@ def seed(mon):
     d["summary"] = server.diag_summary(d["global"], d["trace_tcp"], d["trace_icmp"])
     mon._db("INSERT INTO diags(tid,t,reason,data) VALUES(?,?,?,?)",
             (crm["id"], now - 190 * 60_000, "тревога", json.dumps(d, ensure_ascii=False)))
+    # пока CRM был недоступен, проверка из других сетей повторялась каждые 10 минут
+    for k, mins in enumerate((180, 170)):
+        d2 = json.loads(json.dumps(d))
+        if k == 1:          # во втором повторе один российский узел не дождался ответа
+            p = d2["global"]["probes"][2]
+            p.update(ok=False, code=None, ms=None, error="Request timed out while establishing the TCP connection.")
+            d2["global"]["ru_ok"] = 3
+        d2["summary"] = server.diag_summary(d2["global"], d2["trace_tcp"], d2["trace_icmp"])
+        mon._db("INSERT INTO diags(tid,t,reason,data) VALUES(?,?,?,?)",
+                (crm["id"], now - mins * 60_000, server.REPEAT_REASON, json.dumps(d2, ensure_ascii=False)))
     mon.diag_last = {t["id"]: time.time() for t, _ in added}   # не запускать новую диагностику
 
     # Агенты — выдуманные точки проверки. Результаты им подставляет agent_feeder()
