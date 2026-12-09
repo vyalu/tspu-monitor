@@ -1083,6 +1083,24 @@ def diag_summary(gp, tr_tcp, tr_icmp, mode=None, status=None):
     return "; ".join(parts) or "нет данных"
 
 
+def diag_brief(gp, tr_tcp, tr_icmp):
+    """Итог диагностики только фактами, без толкования: сколько узлов открыли ресурс и чем кончилась трассировка."""
+    parts = []
+    if gp and gp.get("ok") and (gp.get("ru_total") or gp.get("fo_total")):
+        parts.append("из других сетей работало: " + ", ".join(x for x in (
+            f"Россия {gp['ru_ok']} из {gp['ru_total']}" if gp.get("ru_total") else "",
+            f"за рубежом {gp['fo_ok']} из {gp['fo_total']}" if gp.get("fo_total") else "") if x))
+    elif gp and not gp.get("ok"):
+        parts.append("из других сетей не проверено: " + (gp.get("error") or "ошибка"))
+    tr, name = (tr_tcp, "TCP") if tr_tcp and tr_tcp.get("ok") else (tr_icmp, "ICMP") if tr_icmp and tr_icmp.get("ok") else (None, "")
+    if tr:
+        last = tr.get("last")
+        parts.append(f"трассировка {name}: " + ("дошла до сервера" if tr.get("reached") else
+                                                 f"оборвалась после узла {last['n']} ({last['ip']})" if last else
+                                                 "узлы не ответили"))
+    return "; ".join(parts) or "нет данных"
+
+
 AGENT_STATUSES = set(LABELS) - {PENDING}
 AGENT_LAYER_CODES = {L_DNS, L_IP, L_SNI, L_DATA, L_HTTP, L_QUIC}
 AGENT_LAYER_STATES = {"ok", "block", "server", "unknown", "skip"}
@@ -2013,14 +2031,15 @@ class Monitor:
         out["mode"] = self.mode
         out["summary"] = diag_summary(out.get("global"), out.get("trace_tcp"), out.get("trace_icmp"), self.mode,
                                       out.get("status"))
+        out["brief"] = diag_brief(out.get("global"), out.get("trace_tcp"), out.get("trace_icmp"))
         self._db("INSERT INTO diags(tid,t,reason,data) VALUES(?,?,?,?)",
                  (t["id"], t_start, reason, json.dumps(out, ensure_ascii=False)))
         with self.lock:
-            same = self.diag_sum.get(t["id"]) == out["summary"]
-            self.diag_sum[t["id"]] = out["summary"]
+            same = self.diag_sum.get(t["id"]) == out["brief"]
+            self.diag_sum[t["id"]] = out["brief"]
         if reason != REPEAT_REASON or not same:
-            self.event("info", t["host"], "диагностика: " + out["summary"])
-        log("ДИАГНОСТИКА", t["host"], out["summary"])
+            self.event("info", t["host"], "диагностика: " + out["brief"])
+        log("ДИАГНОСТИКА", t["host"], out["brief"])
         with self.lock:
             self.diag_running.discard(t["id"])
 
@@ -2066,6 +2085,7 @@ class Monitor:
         except Exception:
             d = {}
         d.update(t=t, reason=reason)
+        d.setdefault("brief", diag_brief(d.get("global"), d.get("trace_tcp"), d.get("trace_icmp")))
         for p in ((d.get("global") or {}).get("probes") or []):      # и для запусков до 1.9
             if isinstance(p, dict):
                 p.setdefault("place", geo.where(p.get("city"), p.get("country")))
@@ -2096,6 +2116,7 @@ class Monitor:
         ru, tot = g.get("ru_ok", 0), g.get("ru_total", 0)
         st = "nd" if not g.get("ok") or not tot else "ok" if ru == tot else "bad" if ru == 0 else "part"
         return dict(t=d["t"], reason=d.get("reason", ""), s=st, summary=d.get("summary", ""),
+                    brief=d.get("brief") or diag_brief(g, d.get("trace_tcp"), d.get("trace_icmp")),
                     error="" if g.get("ok") else (g.get("error") or "проверка из других сетей не запускалась"),
                     ru=[ru, tot], fo=[g.get("fo_ok", 0), g.get("fo_total", 0)],
                     probes=[{k: p.get(k) for k in ("place", "net", "network", "asn", "ok", "code", "ms", "error")}
@@ -2108,7 +2129,7 @@ class Monitor:
         out = []
         for r in rows:
             m = self._gp_light(self._diag_row(*r))
-            m.pop("probes"); m.pop("summary")
+            m.pop("probes"); m.pop("summary"); m.pop("brief")
             out.append(m)
         return out
 

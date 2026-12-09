@@ -495,7 +495,6 @@ table.raw tr:last-child td{border-bottom:0}
 .dg-chip:hover{border-color:var(--border2)}
 .dg-chip i{width:8px;height:8px;border-radius:50%}
 .dg-chip i.s-nd{background:var(--border2)}
-.dg-verdict{background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--info);border-radius:8px;padding:9px 12px;font-weight:600;line-height:1.45}
 .dg-sec{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px;overflow-wrap:break-word}
 .dg-sec h4{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;font-size:15px;font-weight:600;margin:0 0 4px}
 .dg-sec h4 span{font-size:14px;font-weight:400;color:var(--muted)}
@@ -1834,7 +1833,7 @@ function cellText(x){
 /* проверка из других сетей (Globalping) */
 function gpText(m){
   var n = 'Россия ' + m.ru[0] + ' из ' + m.ru[1] + ', за рубежом ' + m.fo[0] + ' из ' + m.fo[1];
-  return m.s === 'ok' ? 'открывается: ' + n : m.s === 'bad' ? 'не открывается: ' + n : m.s === 'part' ? 'открывается не везде: ' + n : (m.error || 'нет данных');
+  return m.s === 'nd' ? (m.error || 'нет данных') : 'работало: ' + n;
 }
 function gpNear(i){
   var tl = hTl; if (!tl || !tl.diag) return null;
@@ -2108,11 +2107,10 @@ function renderDiag(d){
       (d.pick ? '<span class="dg-pick">ближайший к выбранному времени · <button type="button" class="lnk" data-dg="latest">показать последний</button></span>' : '') + '</div>';
     var oth = (d.recent || []).filter(function(x){ return x.t !== it.t; });
     if (oth.length) html += '<div class="dg-runs"><span>Другие запуски:</span>' + oth.map(function(x){
-      return '<button type="button" class="dg-chip" data-dg="'+x.t+'" title="'+esc(x.reason + ': ' + (x.summary || ''))+'"><i class="'+TLS[x.s][0]+'"></i>'+(today(x.t) ? hm(x.t) : ddmm(x.t) + ' ' + hm(x.t))+'</button>';
+      return '<button type="button" class="dg-chip" data-dg="'+x.t+'" title="'+esc(x.reason + ': ' + (x.brief || gpText(x)))+'"><i class="'+TLS[x.s][0]+'"></i>'+(today(x.t) ? hm(x.t) : ddmm(x.t) + ' ' + hm(x.t))+'</button>';
     }).join('') + '</div>';
-    if (it.summary) html += '<div class="dg-verdict">'+esc(it.summary)+'</div>';
     var g = it.global;
-    if (g) html += '<div class="dg-sec"><h4>Из других сетей <span>'+(g.ok ? 'Россия '+g.ru_ok+' из '+g.ru_total+' · за рубежом '+g.fo_ok+' из '+g.fo_total : esc(g.error || 'не проверялось'))+'</span></h4>' +
+    if (g) html += '<div class="dg-sec"><h4>Из других сетей <span>'+(g.ok ? 'работало: Россия '+g.ru_ok+' из '+g.ru_total+', за рубежом '+g.fo_ok+' из '+g.fo_total : esc(g.error || 'не проверялось'))+'</span></h4>' +
       (g.ok ? gpTable(g) : '') + '</div>';
     var dns = '';
     if (it.dns) {
