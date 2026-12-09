@@ -2073,13 +2073,21 @@ class Monitor:
         return d
 
     def diags(self, tid, limit=5, at=None):
+        """Последние запуски (или один — по времени `at`) и краткий список недавних для переключения."""
         with self.db_lock:
+            recent = self.db.execute("SELECT t, reason, data FROM diags WHERE tid=? ORDER BY t DESC LIMIT 8",
+                                     (tid,)).fetchall()
             if at is not None:
                 rows = self.db.execute("SELECT t, reason, data FROM diags WHERE tid=? AND t=?", (tid, at)).fetchall()
             else:
-                rows = self.db.execute("SELECT t, reason, data FROM diags WHERE tid=? ORDER BY t DESC LIMIT ?",
-                                       (tid, limit)).fetchall()
-        return dict(running=tid in self.diag_running, items=[self._diag_row(*r) for r in rows], pick=at)
+                rows = recent[:limit]
+        items = [self._diag_row(*r) for r in rows]
+        light = []
+        for r in recent:
+            m = self._gp_light(self._diag_row(*r))
+            m.pop("probes")
+            light.append(m)
+        return dict(running=tid in self.diag_running, items=items, pick=at, recent=light)
 
     @staticmethod
     def _gp_light(d):

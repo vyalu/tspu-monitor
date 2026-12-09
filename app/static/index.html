@@ -21,7 +21,7 @@
   --bad:#A23B32; --bad-bg:#FAF0EF; --bad-bd:#F0DAD7; --bad-solid:#C4524A; --bad-row:#FDF9F8;
   --warn:#8A5A1C; --warn-bg:#FBF5EC; --warn-bd:#F0E2CC; --warn-solid:#D99A4E; --warn-dot:#C98A3A;
   --net:#5E3F86; --net-bg:#F4F0F9; --net-bd:#E2D8EF; --net-solid:#7A5AA6;
-  --info:#315F95; --info-bg:#EEF3F9;
+  --info:#315F95; --info-bg:#EEF3F9;--info-bd:#D3E0EF;
   --neutral-bg:#EEF0F2; --neutral-fg:#4A525B;
   --stale-bg:#2A3036; --stale-fg:#FFFFFF;
   --scrim:rgba(20,24,28,.45);
@@ -38,7 +38,7 @@
   --bad:#F08F86; --bad-bg:#2A1716; --bad-bd:#4A2623; --bad-solid:#C9554C; --bad-row:#1E1716;
   --warn:#E7B26A; --warn-bg:#261D10; --warn-bd:#45351C; --warn-solid:#B9853F; --warn-dot:#D49A4C;
   --net:#C4A6EA; --net-bg:#211A2C; --net-bd:#3A2D4D; --net-solid:#8E6CC0;
-  --info:#8DB4E8; --info-bg:#15202F;
+  --info:#8DB4E8; --info-bg:#15202F;--info-bd:#2A3D55;
   --neutral-bg:#23292F; --neutral-fg:#C3CAD2;
   --stale-bg:#E3E6EA; --stale-fg:#111417;
   --scrim:rgba(0,0,0,.6);
@@ -54,7 +54,7 @@
     --bad:#F08F86; --bad-bg:#2A1716; --bad-bd:#4A2623; --bad-solid:#C9554C; --bad-row:#1E1716;
     --warn:#E7B26A; --warn-bg:#261D10; --warn-bd:#45351C; --warn-solid:#B9853F; --warn-dot:#D49A4C;
     --net:#C4A6EA; --net-bg:#211A2C; --net-bd:#3A2D4D; --net-solid:#8E6CC0;
-    --info:#8DB4E8; --info-bg:#15202F;
+    --info:#8DB4E8; --info-bg:#15202F;--info-bd:#2A3D55;
     --neutral-bg:#23292F; --neutral-fg:#C3CAD2;
     --stale-bg:#E3E6EA; --stale-fg:#111417;
     --scrim:rgba(0,0,0,.6);
@@ -393,7 +393,9 @@ h3.sub{font-size:15px;font-weight:600;margin-bottom:7px}
 .tlx-gp{position:relative;height:16px;margin:4px 0;background:linear-gradient(var(--border),var(--border)) center / 100% 1px no-repeat}
 .gp-m{position:absolute;top:1px;bottom:1px;width:8px;margin-left:-4px;border-radius:3px;box-shadow:0 0 0 2px var(--surface)}
 .gp-m.s-nd{background:var(--border2)}
-.tlx-nm-gp span{color:var(--neutral-fg)}
+.tlx-nm-gp{margin-top:7px}
+.tlx-nm-gp span{color:var(--info)}
+.tlx-gp{margin-top:11px !important}
 .tlx-strip span{position:absolute;top:0;bottom:0}
 .s-ok{background:var(--ok-bar)}
 .s-part{background:var(--warn-solid);min-width:2px}
@@ -450,12 +452,12 @@ table.raw tr:last-child td{border-bottom:0}
 .raw .rs svg{width:14px;height:14px;flex:none}
 .raw-det{font-size:12.5px;color:var(--muted);margin-top:2px;overflow-wrap:anywhere}
 .lnk{border:0;background:none;padding:0;font:inherit;color:var(--info);cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
-.raw-gp{margin-top:14px;padding-top:12px;border-top:1px solid var(--divider)}
-.raw-gp h4{font-size:15px;font-weight:600;margin-bottom:4px}
-.raw-gp .gp-h{font-size:14.5px;margin:8px 0 2px}
-.raw-gp table{font-size:14px}
-.raw-gp-none{font-size:14.5px;color:var(--muted);margin-top:12px}
-.diag-pick{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;background:var(--info-bg);color:var(--info);border-radius:8px;padding:7px 11px;font-size:14.5px;margin-bottom:8px}
+/* строка «Диагностика рядом с отрезком» в списке проверок — в цвете диагностики */
+.raw-dg{display:flex;gap:9px;align-items:flex-start;background:var(--info-bg);border:1px solid var(--info-bd);border-radius:9px;padding:8px 12px;font-size:14.5px;margin:0 0 10px}
+.raw-dg > svg{width:17px;height:17px;color:var(--info);flex:none;margin-top:2px}
+.raw-dg b{color:var(--info);font-weight:600;margin-right:4px}
+.raw-dg.none{background:var(--surface2);border-color:var(--border);color:var(--muted)}
+.raw-dg.none > svg{color:var(--muted)}
 /* окно частой проверки */
 .dlg.boost-dlg{max-width:462px}
 .boost-dlg .set-body{display:flex;flex-direction:column;gap:7px;padding-top:4px}
@@ -467,16 +469,33 @@ table.raw tr:last-child td{border-bottom:0}
 .b-note{font-size:14px;margin:2px 0 0;color:var(--neutral-fg)}
 .boost-dlg .set-foot .grow{flex:1}
 
-/* диагностика */
-.diag-sum{font-weight:600;margin:4px 0 7px}
-.diag-row{padding:10px 0;border-top:1px solid var(--divider);font-size:15.5px;overflow-wrap:anywhere}
-.diag-row b{margin-right:7px;font-weight:600}
-.diag-row table{margin-top:7px;font-size:14.5px}
-#diagBox details summary{cursor:pointer;color:var(--muted);font-size:14.5px;margin-top:7px}
+/* диагностика — отдельная карточка, чтобы не путать с общими данными о доступности */
+.dg{border:1px solid var(--info-bd);border-radius:12px;background:var(--surface2);overflow:hidden}
+.dg-head{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:11px 16px;background:var(--info-bg);border-bottom:1px solid var(--info-bd)}
+.dg-head h3{display:flex;align-items:center;gap:8px;font-size:16.5px;font-weight:600;color:var(--info);margin:0}
+.dg-head h3 svg{width:19px;height:19px}
+.dg-what{flex:1 1 260px;font-size:13.5px;color:var(--neutral-fg)}
+.dg-head .btn{margin-left:auto}
+.dg-body{padding:12px 16px 14px;display:flex;flex-direction:column;gap:10px}
+.dg-run{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;font-size:14.5px}
+.dg-run b{font-weight:600}
+.dg-pick{color:var(--info)}
+.dg-runs{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:14px;color:var(--muted)}
+.dg-chip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border:1px solid var(--border);border-radius:999px;background:var(--surface);font:inherit;font-family:var(--mono);font-size:13px;color:var(--text);cursor:pointer}
+.dg-chip:hover{border-color:var(--border2)}
+.dg-chip i{width:8px;height:8px;border-radius:50%}
+.dg-chip i.s-nd{background:var(--border2)}
+.dg-verdict{background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--info);border-radius:8px;padding:9px 12px;font-weight:600;line-height:1.45}
+.dg-sec{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px;overflow-wrap:anywhere}
+.dg-sec h4{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;font-size:15px;font-weight:600;margin:0 0 4px}
+.dg-sec h4 span{font-size:14px;font-weight:400;color:var(--muted)}
+.dg-sec table{font-size:14px}
+.dg-sec tr:last-child td{border-bottom:0}
+.diag-row{padding:8px 0;border-top:1px solid var(--divider);font-size:15px;overflow-wrap:anywhere}
+.dg-sec h4 + .diag-row{border-top:0;padding-top:2px}
+.diag-row b{margin-right:7px;font-weight:500}
+#diagBox details summary{cursor:pointer;color:var(--muted);font-size:14px;margin-top:5px}
 #diagBox pre{white-space:pre-wrap;font:13px/1.45 var(--mono);background:var(--surface2);padding:11px;border-radius:9px;max-height:286px;overflow:auto;margin:7px 0 0}
-.diag-head{display:flex;flex-wrap:wrap;align-items:center;gap:9px;margin-bottom:7px}
-.diag-head h3{margin:0}
-.diag-head .btn{margin-left:auto}
 
 /* вход */
 .userbox{display:inline-flex;align-items:center;gap:4px}
@@ -853,6 +872,7 @@ var P = {
   copy:'<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
   zap:'<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
   pin:'<path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
+  scan:'<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/><path d="M8 11h6M11 8v6"/>',
   zin:'<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4M8 11h6M11 8v6"/>',
   zout:'<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4M8 11h6"/>',
   chl:'<path d="M15 6l-6 6 6 6"/>',
@@ -1488,8 +1508,8 @@ function openHist(id, opener){
       '<div id="tlBoost"></div><div id="tlPlot"><div class="muted">Загрузка…</div></div>' +
     '</div>' +
     '<div id="rawBox" hidden></div>' +
-    '<div id="diagBox"><div class="muted">Загрузка диагностики…</div></div>' +
-    '<div id="incBox"></div>';
+    '<div id="incBox"></div>' +
+    '<div id="diagBox"><div class="muted">Загрузка диагностики…</div></div>';
   $('tAt').value = isoLocal(Date.now()).slice(0, 16);
   $('tFind').onsubmit = findAt;
   $('rawBox').addEventListener('click', rawClick);
@@ -1824,7 +1844,7 @@ function gpTable(m){
   }).join('') + '</tbody></table></div>';
 }
 function gpWhen(m, a, b){
-  var w = ddmm(m.t) + ' ' + hms(m.t);
+  var w = (new Date(m.t).toDateString() === new Date().toDateString() ? '' : ddmm(m.t) + ' ') + hms(m.t);
   var d = m.t < a ? a - m.t : m.t >= b ? m.t - b : 0;
   return w + (d ? ' (' + (m.t < a ? 'за ' : 'через ') + (d < 60000 ? Math.round(d / 1000) + ' с' : dur(d)) + (m.t < a ? ' до отрезка' : ' после отрезка') + ')' : '');
 }
@@ -1912,9 +1932,17 @@ function renderRaw(){
     var days = new Date(R.a).toDateString() !== new Date(R.b - 1).toDateString() || new Date(R.a).toDateString() !== new Date().toDateString();
     var shown = hBadOnly ? list.filter(function(x){ return !GOOD[x.status]; }) : list;
     var nb = list.filter(function(x){ return !GOOD[x.status]; }).length;
+    var D = R.data.diag || [], N = R.data.diag_near, mid = (R.a + R.b) / 2, near = null;
+    D.forEach(function(m){ if (!near || Math.abs(m.t - mid) < Math.abs(near.t - mid)) near = m; });
+    if (!R.dg) { R.dg = true; var want = near ? near.t : null; if (want !== diagPick) { diagPick = want; loadDiag(); } }   // карточка диагностики — на запуск рядом с отрезком
+    var dgLine = near ? '<div class="raw-dg">'+ic('scan')+'<div><b>Диагностика</b>'+esc(gpWhen(near, R.a, R.b))+' · из других сетей '+esc(gpText(near)) +
+        (D.length > 1 ? ' · рядом ещё ' + (D.length - 1) : '') + '. <button type="button" class="lnk" data-gp="'+near.t+'">Подробности — в карточке «Диагностика»</button></div></div>'
+      : nb && hTl && hTl.diag_global ? '<div class="raw-dg none">'+ic('scan')+'<div>Диагностики в это время не было' +
+        (N ? ' · ближайшая — ' + esc(gpWhen(N, R.a, R.b)) + ': ' + esc(gpText(N)) + ' · <button type="button" class="lnk" data-gp="'+N.t+'">показать</button>' : '') +
+        '. Она запускается при тревоге и повторяется каждые 10 минут, пока ресурс недоступен (после первого часа сбоя — каждые 30 минут).</div></div>' : '';
     html += '<div class="muted raw-sum">'+list.length+' '+pl(list.length, 'проверка', 'проверки', 'проверок') +
       (nb ? ', из них <span class="c-bad">с ошибкой: '+nb+'</span>' : (list.length ? ', все успешные' : '')) +
-      (list.length >= 5000 ? ' · показаны первые 5000, полный список — в CSV' : '') + '</div>';
+      (list.length >= 5000 ? ' · показаны первые 5000, полный список — в CSV' : '') + '</div>' + dgLine;
     var old = R.b < Date.now() - (R.data.keep_days || 35) * 86400000;
     if (!list.length) html += '<div class="muted">' + (old ? 'Отдельные проверки хранятся ' + (R.data.keep_days || 35) + ' дней — за это время их уже нет.'
       : 'В этом промежутке проверок не было — монитор был выключен, на паузе или точка не на связи.') + '</div>';
@@ -1929,23 +1957,15 @@ function renderRaw(){
             (x.detail ? '<div class="raw-det mono">'+esc(x.detail)+'</div>' : '') + '</td>' +
           '<td class="mono">'+(x.ms != null ? x.ms + ' мс' : '—')+'</td></tr>';
       }).join('') + '</tbody></table></div>';
-    var D = R.data.diag || [], N = R.data.diag_near;
-    if (D.length) html += '<div class="raw-gp"><h4>Из других сетей (Globalping)</h4>' + D.map(function(m){
-      var k = TLS[m.s];
-      return '<div class="gp-h"><span class="mono">'+esc(gpWhen(m, R.a, R.b))+'</span> · '+esc(m.reason)+' · <span class="'+k[2]+'">'+esc(gpText(m))+'</span>' +
-        ' · <button type="button" class="lnk" data-gp="'+m.t+'">вся диагностика</button></div>' + gpTable(m);
-    }).join('') + '</div>';
-    else if (nb && hTl && hTl.diag_global) html += '<div class="raw-gp-none">Проверки из других сетей в это время не было' +
-      (N ? ' · ближайшая — ' + esc(gpWhen(N, R.a, R.b)) + ': ' + esc(gpText(N)) + ' · <button type="button" class="lnk" data-gp="'+N.t+'">показать</button>' : '') +
-      '. Она запускается при тревоге и повторяется каждые 10 минут, пока ресурс недоступен (после первого часа сбоя — каждые 30 минут).</div>';
   }
   box.innerHTML = html;
 }
 function rawClick(e){
   var g = e.target.closest('[data-gp]');
-  if (g) { diagPick = +g.dataset.gp; loadDiag(); var db = $('diagBox'); if (db) db.scrollIntoView({block: 'start', behavior: 'smooth'}); return; }
+  if (g) { diagPick = +g.dataset.gp; loadDiag(); var db = $('diagBox'); if (db) db.scrollIntoView({block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'}); return; }
   var b = e.target.closest('[data-raw]'); if (!b) return;
   hRaw = null; hSel = null; placeSel(); renderRaw();
+  if (diagPick) { diagPick = null; loadDiag(); }
   var p = $('tlPlot').querySelector('.tlx-plot'); if (p) p.focus({preventScroll: true});
 }
 
@@ -2052,39 +2072,41 @@ function traceRow(name, tr){
   return '<div class="diag-row"><b>'+name+'</b> '+s + (tr.raw ? '<details><summary>Полный вывод</summary><pre>'+esc(tr.raw)+'</pre></details>' : '') + '</div>';
 }
 function renderDiag(d){
-  var html = '<div class="diag-head"><h3 class="sub">Диагностика</h3>' +
-    (admin() ? '<button class="btn sec" id="diagRun"'+(d.running ? ' disabled' : '')+'>'+(d.running ? 'Выполняется…' : 'Запустить сейчас')+'</button>' : '') + '</div>';
-  if (diagMsg) html += '<div class="hint err" style="margin:0 0 7px">'+esc(diagMsg)+'</div>';
-  if (d.running) html += '<div class="c-info" style="font-size:15px;margin-bottom:7px">Идёт проверка из других сетей и трассировка, обычно 30–90 секунд.</div>';
   var it = d.items[0];
-  if (d.pick) html += '<div class="diag-pick">Показан запуск '+ddmm(d.pick)+' '+hms(d.pick)+(it ? '' : ' — его уже нет в истории')+
-    ' <button type="button" class="lnk" data-dg="latest">Показать последний</button></div>';
+  var html = '<section class="dg" aria-labelledby="dgTitle"><div class="dg-head"><h3 id="dgTitle">'+ic('scan')+'Диагностика</h3>' +
+    '<span class="dg-what">проверка из других сетей (Globalping), DNS и трассировка — при тревоге и повторно, пока ресурс недоступен</span>' +
+    (admin() ? '<button class="btn sec" id="diagRun"'+(d.running ? ' disabled' : '')+'>'+(d.running ? 'Выполняется…' : 'Запустить сейчас')+'</button>' : '') +
+    '</div><div class="dg-body">';
+  if (diagMsg) html += '<div class="hint err" style="margin:0">'+esc(diagMsg)+'</div>';
+  if (d.running) html += '<div class="c-info" style="font-size:15px">Идёт проверка из других сетей и трассировка, обычно 30–90 секунд.</div>';
   if (!it) {
-    if (!d.running) html += '<div class="muted" style="font-size:15.5px">Запускается автоматически при тревоге: проверка из других сетей (Globalping), сверка DNS и трассировка маршрута. Администратор может запустить её и вручную.</div>';
+    if (d.pick) html += '<div class="dg-run"><span class="muted">Запуска '+ddmm(d.pick)+' '+hms(d.pick)+' уже нет в истории.</span> <button type="button" class="lnk" data-dg="latest">Показать последний</button></div>';
+    else if (!d.running) html += '<div class="muted" style="font-size:15px">Запусков пока не было. Диагностика запускается автоматически при тревоге; администратор может запустить её и вручную.</div>';
   } else {
-    html += '<div class="muted" style="font-size:14.5px">'+ddmm(it.t)+' '+hms(it.t)+' · '+esc(it.reason)+(it.status ? ' · статус в момент запуска: '+esc(lbl(it.status)) : '')+'</div>' +
-            '<div class="diag-sum">'+esc(it.summary || '')+'</div>';
+    var today = function(t){ return new Date(t).toDateString() === new Date().toDateString(); };
+    html += '<div class="dg-run"><b>Запуск '+(today(it.t) ? '' : ddmm(it.t) + ' ')+hms(it.t)+'</b><span class="muted">'+esc(it.reason) +
+      (it.status ? ' · у монитора в этот момент: ' + esc(lbl(it.status)) : '') + '</span>' +
+      (d.pick ? '<span class="dg-pick">ближайший к выбранному времени · <button type="button" class="lnk" data-dg="latest">показать последний</button></span>' : '') + '</div>';
+    var oth = (d.recent || []).filter(function(x){ return x.t !== it.t; });
+    if (oth.length) html += '<div class="dg-runs"><span>Другие запуски:</span>' + oth.map(function(x){
+      return '<button type="button" class="dg-chip" data-dg="'+x.t+'" title="'+esc(x.reason + ': ' + (x.summary || ''))+'"><i class="'+TLS[x.s][0]+'"></i>'+(today(x.t) ? hm(x.t) : ddmm(x.t) + ' ' + hm(x.t))+'</button>';
+    }).join('') + '</div>';
+    if (it.summary) html += '<div class="dg-verdict">'+esc(it.summary)+'</div>';
+    var g = it.global;
+    if (g) html += '<div class="dg-sec"><h4>Из других сетей <span>'+(g.ok ? 'Россия '+g.ru_ok+' из '+g.ru_total+' · за рубежом '+g.fo_ok+' из '+g.fo_total : esc(g.error || 'не проверялось'))+'</span></h4>' +
+      (g.ok ? gpTable(g) : '') + '</div>';
+    var dns = '';
     if (it.dns) {
       var alt = it.dns.alt == null ? 'не ответил' : (it.dns.alt.length ? it.dns.alt.join(', ') : 'имя не найдено');
       var diff = it.dns.system && it.dns.alt && it.dns.alt.length && it.dns.alt.indexOf(it.dns.system) < 0;
-      html += '<div class="diag-row"><b>DNS</b> системный: <span class="mono">'+esc(it.dns.system || 'не ответил')+'</span> · '+esc(it.dns.alt_name)+': <span class="mono">'+esc(alt)+'</span>' +
+      dns = '<div class="diag-row"><b>DNS</b> системный: <span class="mono">'+esc(it.dns.system || 'не ответил')+'</span> · '+esc(it.dns.alt_name)+': <span class="mono">'+esc(alt)+'</span>' +
               (diff ? ' <span class="c-warn">· адреса различаются (для CDN это нормально, если сайт работает)</span>' : '') + '</div>';
     }
-    var g = it.global;
-    if (g && !g.ok) html += '<div class="diag-row"><b>Из других сетей</b> <span class="muted">'+esc(g.error)+'</span></div>';
-    else if (g) {
-      html += '<div class="diag-row"><b>Из других сетей</b> Россия '+g.ru_ok+' из '+g.ru_total+' · за рубежом '+g.fo_ok+' из '+g.fo_total +
-        '<div class="tbl-wrap"><table><thead><tr><th>Где</th><th>Провайдер</th><th>Результат</th></tr></thead><tbody>' +
-        g.probes.map(function(p){
-          return '<tr><td>'+esc(p.place || ((p.city ? p.city + ', ' : '') + p.country))+'</td><td title="'+esc(p.network || '')+'">'+esc(p.net || p.network || '')+(p.asn ? ' <span class="code">AS'+p.asn+'</span>' : '')+'</td>' +
-            '<td>'+(p.ok ? '<span class="c-ok">открывается</span> <span class="mono muted">HTTP '+p.code+(p.ms != null ? ' · '+p.ms+' мс' : '')+'</span>' : '<span class="c-bad">не открывается</span> <span class="mono muted" style="font-size:13px">'+esc(p.error)+'</span>')+'</td></tr>';
-        }).join('') + '</tbody></table></div></div>';
-    }
-    html += traceRow('TCP-трассировка (порт '+esc(it.port)+')', it.trace_tcp) + traceRow('ICMP-трассировка', it.trace_icmp);
-    if (it.error) html += '<div class="diag-row c-bad">'+esc(it.error)+'</div>';
-    if (d.items.length > 1) html += '<details><summary>Предыдущие запуски ('+(d.items.length - 1)+')</summary>' +
-      d.items.slice(1).map(function(x){ return '<div class="diag-row"><button type="button" class="lnk mono" data-dg="'+x.t+'">'+ddmm(x.t)+' '+hms(x.t)+'</button> '+esc(x.summary || '')+'</div>'; }).join('') + '</details>';
+    if (dns || it.trace_tcp || it.trace_icmp) html += '<div class="dg-sec"><h4>DNS и маршрут <span>с точки «'+esc((hH && hH.site_name) || 'Сервер')+'»</span></h4>' + dns +
+      traceRow('Трассировка TCP, порт '+esc(it.port), it.trace_tcp) + traceRow('Трассировка ICMP', it.trace_icmp) + '</div>';
+    if (it.error) html += '<div class="c-bad">'+esc(it.error)+'</div>';
   }
+  html += '</div></section>';
   $('diagBox').innerHTML = html;
   $('diagBox').onclick = function(e){
     var b = e.target.closest('[data-dg]'); if (!b) return;
